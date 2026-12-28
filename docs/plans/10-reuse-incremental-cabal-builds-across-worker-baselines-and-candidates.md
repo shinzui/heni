@@ -59,8 +59,8 @@ The example will show how to count cold builds, compare each candidate's diagnos
 
 - [x] 2026-12-28 — Checked restoration preserves unchanged files, handles path-type and mode transitions, and rejects unsafe retained inputs. The workspace and scheduler suites passed.
 - [x] 2026-12-28 — Baselines and candidates share private builds with verified receipts. The scheduler and runner suites passed with both providers, including distinct baseline keys, report and journal owner validation, resource and environment changes, and retirement.
-- [ ] The manifest selects the same Cabal provider. Native equal-time edits produce correct results, unsupported commands fail preflight and reports disclose the trust contract.
-- [ ] A real Cabal campaign matches fresh verdicts and diagnostics in both orders, meets the cold-build bound within each stable configuration and accounts for target switches separately. Guides, ADRs and integration checks agree.
+- [x] 2026-12-28 — The manifest and Haskell API select the same provider. Native equal-time edits and a stalled clock passed, unsupported commands failed preflight, and the CLI, schema and receipt checks passed.
+- [x] 2026-12-28 — Real Cabal campaigns matched fresh results in both orders, met the cold-build bound with one and two workers, and recorded a separate cold initialization on target change. Documentation, schemas and the full extracted-source archive check passed.
 
 ## Surprises & Discoveries
 
@@ -99,6 +99,37 @@ OK                   (first run), compiled Subject and Main OK
 2026-12-28 — Keep provider construction in the public modules and the shared transition, timestamp and receipt machinery in internal modules. The report journal includes a dedicated build-reuse event for a verified skip, which preserves the real stage ledger.
 
 ## Outcomes & Retrospective
+
+The local fixture passed with cabal-install 3.16.1.0 and GHC 9.12.4 on
+arm64 macOS. Each diagnostic order ran two actual pristine baseline tests.
+Fresh execution started cold four times per order. Both retained variants
+started cold once and ran three incremental builds, producing the same full
+`report AA` and `report BB` lines and exit codes as the fresh run.
+
+The 12-case campaign agreed on selected IDs, verdicts, detection kinds, run
+status and semantic scoring across all variants. Fresh execution started cold 23
+times. Retained execution started cold once with one worker and twice with two.
+The serial target-switch campaign used two cold starts and six incremental
+invocations. Unchanged `Helper.o` identities and timestamps held across warm
+invocations, including after rejection. Missing and stale receipts each stopped
+the next baseline before testing and were followed by a clean generation.
+The native suite forced equal timestamps before both edit orders and checked
+bounded refusal with a stalled clock. A supervised build-timeout probe produced
+no success receipt or test and the following case passed in a clean generation.
+
+The full fresh run recorded 74.1 seconds summed across build and test stages.
+The serial run with both reuse options recorded 19.9 stage seconds, 28 ms of
+candidate staging and 16 retained input changes across transitions. These
+durations are observations from the fixture.
+
+[FRIC-7](../friction-log/7-base-only-fixture-builds-used-the-host-cabal-state-directory.md)
+was resolved by isolating the base-only harnesses from the host Cabal state.
+The full source archive check exited zero with cabal-install 3.16.1.0 and
+GHC 9.12.4. It ran the native test on the restricted core tool path, checked
+generated Haddock links, ran the packaged Cabal workload and its 15 reports
+through the extracted schemas, and passed all four migration families and the
+richer evidence trials. The local full Cabal suite, documentation checks, and
+strict improvement-request and friction profile checks also passed.
 
 
 ## Context and Orientation

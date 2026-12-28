@@ -37,11 +37,13 @@ shareBaseline (BaselineCache cache) key compute = mask $ \restore -> do
         Just value -> pure (True, Just value)
         Nothing -> (False,) <$> restore compute
 
+-- | Whether the expectation requires an actual baseline or candidate test.
 needsTest :: Expectation -> Bool
 needsTest BuildRejection {} = False
 needsTest (Diagnostic Build _ _) = False
 needsTest _ = True
 
+-- | Confirm that a successful baseline test exercised the required selection.
 baselineSelection :: CaseDefinition -> StageEvidence -> Bool
 baselineSelection CaseDefinition {expectation = NamedTests expected _} StageEvidence {selection = SelectionEvidence {selected, executed, executedIds, failedIds, skippedIds}} =
   maybe False (> 0) selected && maybe False (> 0) executed && expected `Set.isSubsetOf` executedIds && Set.null failedIds && Set.null (expected `Set.intersection` skippedIds)

@@ -11,7 +11,12 @@ generated:
   by: claude-code/claude-opus-5-5
   at: 2026-10-30T13:06:50Z
 requestId: IR-1
-status: proposed
+status: completed
+completedAt: "2026-12-28T06:32:54Z"
+resolution: >-
+  Native campaigns matched fresh verdicts and diagnostics in both orders with
+  one cold build per active worker. Missing and stale receipts stopped testing
+  and the worker started a clean generation.
 origin: mori://shinzui/nagare
 timestamp: 2026-12-28T04:56:29Z
 relatedPlans:
@@ -36,11 +41,14 @@ reviews:
 
 ## Status
 
-Proposed by [Nagare](mori://shinzui/nagare) while assessing whether Heni could replace its
-mutation sweep. Not a dependency: Nagare keeps its own sweep until Heni can run the same
-catalogue at comparable cost.
+Heni now supports `execution.buildReuse` with the named Cabal provider.
+The native fixture verified fresh parity, one cold initialization per active
+worker with a stable configuration, and refusal of missing or stale receipts.
+Changing a build target started a separate generation. See the
+[implementation and evidence](../plans/10-reuse-incremental-cabal-builds-across-worker-baselines-and-candidates.md).
 
-Implementation is planned in [ExecPlan 10: Reuse incremental Cabal builds across worker baselines and candidates](../plans/10-reuse-incremental-cabal-builds-across-worker-baselines-and-candidates.md).
+[Nagare](mori://shinzui/nagare) proposed the feature while evaluating a
+replacement for its mutation sweep.
 
 ## Context
 

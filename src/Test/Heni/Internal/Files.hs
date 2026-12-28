@@ -108,9 +108,11 @@ tryIO = try
 inventory :: (FilePath -> Bool) -> FilePath -> IO Inventory
 inventory = inventoryWithLinks False
 
+-- | Read a retained inventory and require single-link regular sources.
 privateInventory :: (FilePath -> Bool) -> FilePath -> IO Inventory
 privateInventory = inventoryWithLinks True
 
+-- | Walk selected inputs with the caller’s link policy.
 inventoryWithLinks :: Bool -> (FilePath -> Bool) -> FilePath -> IO Inventory
 inventoryWithLinks requirePrivate excluded root = Map.fromList <$> walk ""
   where
@@ -139,17 +141,19 @@ materialize root files = forM_ (Map.toAscList files) $ \(target, FileEntry b mod
   BS.writeFile p b
   Posix.setFileMode p (0o600 + fromIntegral mode)
 
+-- | Find paths with different presence, bytes or executable bits.
 changedInputs :: Inventory -> Inventory -> Set.Set RelativeTarget
 changedInputs old new =
   Set.filter (\p -> Map.lookup p old /= Map.lookup p new) (Map.keysSet old <> Map.keysSet new)
 
+-- | List a relative path’s ancestors through the workspace root.
 parentDirectories :: RelativeTarget -> [FilePath]
 parentDirectories = go . takeDirectory . targetPath
   where
     go "." = ["."]
     go p = p : go (takeDirectory p)
 
--- The caller has independently checked the old inventory and retained roots.
+-- | The caller has independently checked the old inventory and retained roots.
 -- Remove obsolete descendants before creating a replacement of a different type.
 restoreInputs :: FilePath -> Inventory -> Inventory -> Set.Set RelativeTarget -> IO ()
 restoreInputs root old new changed = do
@@ -179,6 +183,7 @@ restoreInputs root old new changed = do
       Dir.listDirectory p >>= mapM_ (removeEmptyTree . (p </>))
       Dir.removeDirectory p
 
+-- | Publish a private regular file by renaming a sibling temporary file.
 atomicFile :: FilePath -> FileMode -> BS.ByteString -> IO ()
 atomicFile path mode content =
   bracketOnError (openBinaryTempFile (takeDirectory path) ".heni-write") cleanup $ \(tmp, h) -> do

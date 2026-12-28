@@ -164,7 +164,7 @@ cli_env["HENI_SCHEMA_RESOURCE"] = str(fresh / "resource-report.json")
 run("cli-with-core-archive", ["cabal", "test", "heni-cli:heni-cli-test", "-j1", "--test-show-details=direct"], cli, cli_env)
 project(fresh / "cabal.project", [p.name for p in packages.values()])
 run("optional-reporters", ["cabal", "test", "heni-tasty:heni-tasty-test", "heni-hspec:heni-hspec-test", "-j1", "--test-show-details=direct"], fresh)
-run("haddock", ["cabal", "haddock", "all", "--haddock-for-hackage", "--haddock-executables", "--haddock-option=--show=Test.Heni.Internal.Model", "--haddock-option=--show=Test.Heni.Internal.Files", "-j1"], fresh)
+run("haddock", ["cabal", "haddock", "all", "--haddock-for-hackage", "--haddock-executables", "--haddock-option=--show=Test.Heni.Internal.Model", "--haddock-option=--show=Test.Heni.Internal.Files", "--haddock-option=--show=Test.Heni.Internal.BuildReuse", "-j1"], fresh)
 text = (fresh / "haddock.log").read_text()
 for line in text.splitlines():
     if "% (" in line and "in 'Test.Heni" in line:

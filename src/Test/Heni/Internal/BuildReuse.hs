@@ -1,5 +1,28 @@
--- Worker-private transition, source verification and Cabal receipt protocol.
-module Test.Heni.Internal.BuildReuse where
+{-# OPTIONS_HADDOCK not-home #-}
+
+-- | Implementation detail for worker transitions and verified Cabal receipts.
+module Test.Heni.Internal.BuildReuse
+  ( BuildReuse (..),
+    BuildReuseError (..),
+    BuildWorker,
+    BuildOwner (..),
+    CabalInputs (..),
+    cabalContract,
+    providerIdentity,
+    validateBuildReuse,
+    reservedEnvironment,
+    validateCabalCommand,
+    withBuildWorker,
+    retireBuildWorker,
+    withBuildCandidate,
+    withBuildInputs,
+    confirmBuild,
+    withCabalInputs,
+    publishCabalBuild,
+    checkUnsuccessfulCabalBuild,
+    verifyCabalBuild,
+  )
+where
 
 import Control.Exception
 import Control.Monad (forM, forM_, unless, when)
@@ -39,10 +62,12 @@ data BuildReuse
       }
   | CabalBuildReuse !Text
 
+-- | Invalid retained state or build observation. Cancellation propagates separately.
 newtype BuildReuseError = BuildReuseError Text
   deriving stock (Eq, Show)
   deriving anyclass (Exception)
 
+-- | One private worker workspace and its current build generation.
 data BuildWorker key = BuildWorker !SourceSnapshot !BuildReuse !Workspace !(IORef (WorkerState key)) !(IORef Int)
 
 data WorkerState key
@@ -50,6 +75,7 @@ data WorkerState key
   | Active !key !Inventory !(Map.Map FilePath Integer) !Int !(Maybe BuildSuccess)
   | Retired !Int
 
+-- | The case, role and sequence of the actual build that supplied verified artifacts.
 data BuildOwner = BuildOwner
   { ownerCase :: !Text,
     ownerRole :: !Text,
@@ -62,6 +88,7 @@ data Receipt = Receipt !Text !Int !Text
 
 data BuildSuccess = BuildSuccess !BuildOwner !Receipt
 
+-- | Prepared source inputs and verification data for one Cabal transition.
 data CabalInputs = CabalInputs
   { cabalWorkspace :: !Workspace,
     cabalInventory :: !Inventory,
@@ -75,9 +102,11 @@ data CabalInputs = CabalInputs
     cabalReceipt :: !Receipt
   }
 
+-- | Versioned identity of the trusted Cabal provider contract.
 cabalContract :: Text
 cabalContract = "cabal-incremental/v1"
 
+-- | Declared custom contract or versioned Cabal provider identity.
 providerIdentity :: BuildReuse -> Text
 providerIdentity BuildReuse {contractIdentity} = contractIdentity
 providerIdentity CabalBuildReuse {} = cabalContract
@@ -86,6 +115,7 @@ retainedNames :: BuildReuse -> [FilePath]
 retainedNames BuildReuse {retainedDirectories} = map targetPath retainedDirectories
 retainedNames CabalBuildReuse {} = ["dist-newstyle", ".heni-build"]
 
+-- | Require a nonblank contract and restrict retained roots to approved names.
 validateBuildReuse :: BuildReuse -> Either ConfigError ()
 validateBuildReuse provider = case provider of
   BuildReuse {contractIdentity} -> do
@@ -96,9 +126,11 @@ validateBuildReuse provider = case provider of
   where
     names = retainedNames provider
 
+-- | Runner-owned names removed from inherited stage environments.
 reservedEnvironment :: [String]
 reservedEnvironment = ["HENI_EVIDENCE_FILE", "HENI_RUN_ID", "HENI_CASE_ID", "HENI_STAGE", "HENI_ROLE", "HENI_ATTEMPT", "HENI_SELECTOR", "HENI_REPLAY_TOKEN", "HENI_REPLAY_GENERATOR", "HENI_BUILD_INPUT_ID"]
 
+-- | Validate the direct, workspace-rooted Cabal component build contract.
 validateCabalCommand :: Command -> Either ConfigError ()
 validateCabalCommand Command {executable, arguments, workingDirectory, environment} = do
   unless (executable == "cabal" || (isAbsolute executable && takeFileName executable == "cabal")) (bad "use a direct cabal build command")
@@ -123,23 +155,27 @@ validateCabalCommand Command {executable, arguments, workingDirectory, environme
       Nothing -> False
     alphaNum c = isAsciiLower c || isAsciiUpper c || isDigit c
 
+-- | Allocate an exclusive retained workspace scoped to the worker callback.
 withBuildWorker :: SourceSnapshot -> BuildReuse -> (BuildWorker key -> IO a) -> IO a
 withBuildWorker snapshot provider action = withWorkspace snapshot $ \workspace -> do
   state <- newIORef Initial
   serial <- newIORef 0
   action (BuildWorker snapshot provider workspace state serial)
 
+-- | Discard reuse eligibility for the current generation.
 retireBuildWorker :: BuildWorker key -> IO ()
 retireBuildWorker (BuildWorker _ _ _ state _) = modifyIORef' state $ \case
   Initial -> Retired 0
   Active _ _ _ generation _ -> Retired generation
   retired -> retired
 
+-- | Restore checked staged inputs for a custom build provider.
 withBuildCandidate :: (Eq key) => BuildWorker key -> key -> Workspace -> (Workspace -> Text -> IO a) -> IO a
 withBuildCandidate worker key staged action =
   (inventory (const False) (workspaceRoot staged) >>= \expected -> withBuildInputs worker key expected action)
     `onException` retireBuildWorker worker
 
+-- | Restore an inventory already verified by candidate staging.
 withBuildInputs :: (Eq key) => BuildWorker key -> key -> Inventory -> (Workspace -> Text -> IO a) -> IO a
 withBuildInputs worker@(BuildWorker _ provider workspace _ _) key expected action = case provider of
   CabalBuildReuse {} -> throwIO (BuildReuseError "Cabal reuse requires runner-managed build verification")
@@ -149,12 +185,14 @@ withBuildInputs worker@(BuildWorker _ provider workspace _ _) key expected actio
       verifyInputs provider workspace expected
       action workspace (inputIdentity expected)
 
+-- | Ask the custom provider to verify a normal build exit against staged inputs.
 confirmBuild :: BuildWorker key -> Text -> IO ()
 confirmBuild (BuildWorker _ provider workspace _ _) inputId = case provider of
   CabalBuildReuse {} -> throwIO (BuildReuseError "Cabal reuse requires runner-managed build verification")
   BuildReuse {verifyBuildObservation} ->
     verifyBuildObservation workspace inputId >>= either (throwIO . BuildReuseError) pure
 
+-- | Prepare one transition and check or clear the prior receipt before use.
 withCabalInputs :: (Eq key) => BuildWorker key -> key -> Inventory -> Bool -> Text -> Int -> (CabalInputs -> IO a) -> IO a
 withCabalInputs worker@(BuildWorker _ _ workspace _ serial) key expected allowSkip run workerNumber action =
   withTransition worker key expected allowSkip $ \generation initialization success changed waited -> do
@@ -262,6 +300,7 @@ receiptExists path =
       | Posix.isRegularFile st && Posix.linkCount st == 1 && Posix.fileSize st <= 4096 -> pure True
       | otherwise -> throwIO (BuildReuseError "Cabal build receipt is not a private regular file of the expected size")
 
+-- | Publish and verify a receipt after a successful supervised build.
 publishCabalBuild :: BuildWorker key -> CabalInputs -> BuildOwner -> IO ()
 publishCabalBuild (BuildWorker _ provider workspace state _) CabalInputs {cabalInventory, cabalReceipt = receipt@(Receipt inputId generation token)} owner = do
   verifyInputs provider workspace cabalInventory
@@ -275,6 +314,7 @@ publishCabalBuild (BuildWorker _ provider workspace state _) CabalInputs {cabalI
     Active key files times current _ -> Active key files times current (Just (BuildSuccess owner receipt))
     other -> other
 
+-- | Check source integrity and receipt absence after an unsuccessful build.
 checkUnsuccessfulCabalBuild :: BuildWorker key -> CabalInputs -> IO ()
 checkUnsuccessfulCabalBuild (BuildWorker _ provider workspace _ _) CabalInputs {cabalInventory} = do
   verifyInputs provider workspace cabalInventory
@@ -282,6 +322,7 @@ checkUnsuccessfulCabalBuild (BuildWorker _ provider workspace _ _) CabalInputs {
   exists <- receiptExists path
   when exists (throwIO (BuildReuseError "unsuccessful Cabal build left a receipt"))
 
+-- | Check source and the exact current Cabal receipt before artifact use.
 verifyCabalBuild :: BuildWorker key -> CabalInputs -> IO ()
 verifyCabalBuild (BuildWorker _ provider workspace _ _) CabalInputs {cabalInventory, cabalInputId, cabalGeneration, cabalReceipt = receipt@(Receipt receiptInput receiptGeneration _)} = do
   unless (receiptInput == cabalInputId && receiptGeneration == cabalGeneration) (throwIO (BuildReuseError "Cabal receipt does not cover the current build inputs"))
