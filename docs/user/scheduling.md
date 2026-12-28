@@ -85,26 +85,27 @@ invalidate the cache. A new campaign has no trusted prior verdicts. Resource
 identity/epoch/environment must agree between a case's baseline and candidate.
 This is deliberately more conservative than caching only source filenames.
 
-Incremental build artifacts require the Haskell-only `BuildReuse` provider.
-It declares a build-tool contract, retained `dist`, `dist-newstyle` or
-`.heni-build` directories, optional input preparation and a verifier that the
-build observed `HENI_BUILD_INPUT_ID`. Each worker owns its own retained tree.
-Heni restores exact staged source bytes, verifies source independently before
-and after commands, and checks the build observation before tests or accepting an expected compiler
-rejection. Command or
-environment changes discard retained artifacts. Failed reset, unexpected
-generated inputs or an invalid observation retires the tree; its next use starts
-with all artifacts removed. Generic commands have no automatic timestamp or
-invalidation guarantee, so this provider cannot be serialized as a universal
-manifest option. The verifier is trusted consumer integration, not attestation.
+Cabal build reuse keeps a private `dist-newstyle` and `.heni-build` per
+worker. Each compatible build configuration gets a cold initialization. Later
+baselines and candidates can use the same tree. A baseline may omit the build
+when a valid receipt already covers pristine inputs. A candidate always invokes
+Cabal. On a successful build, Heni checks the inputs and publishes a receipt
+before any test. A normal candidate compiler rejection keeps the tree available
+for incremental restoration and generates no success receipt.
 
-`test/scheduler/Main.hs` proves same-size alternating edits with all input mtimes
-set to the same epoch. Fresh and retained builds agree; a deliberately stale
-build fails observation validation, and the following case starts fresh. It
-also proves baseline invocation counts, selector/command/epoch/environment
-invalidation, isolated writes, opposite-order claims and cancellation cleanup.
+A change to the build target, command environment or resource binding starts a
+new generation. Unknown resource epochs or unidentifiable hooks isolate the
+case in its own generation and disable verified skips and result sharing.
+Failed baseline builds, invalid observations, timeouts, unexpected source state
+and cleanup failures retire the generation. With one stable configuration and
+no retirements, each worker that builds starts cold once.
 
-The real Cabal workload is `heni-campaign-bench`, using three fixture cases.
+Custom Haskell providers keep fresh baseline workspaces. They may retain top-level
+`dist`, `dist-newstyle` or `.heni-build` for candidates and must verify their own
+`HENI_BUILD_INPUT_ID` observation on successful builds and normal rejections.
+See the [build reuse guide](build-reuse-guide.md) for both contracts.
+
+The `heni-campaign-bench` benchmark uses three native fixture cases.
 Run fresh and reuse modes repeatedly and compare baseline invocations, wall
 time, the sum of build-stage durations, and peak case concurrency separately.
 Build-stage time includes Cabal/compiler orchestration; it is not compiler CPU

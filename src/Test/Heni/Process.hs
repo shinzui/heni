@@ -7,6 +7,7 @@ module Test.Heni.Process
     ProcessReport (..),
     ProcessAborted (..),
     runCommand,
+    runCommandWithEnvironment,
     validateExecutable,
   )
 where
@@ -86,7 +87,14 @@ data Capture = Capture !Integer !BS.ByteString !BS.ByteString ![Text]
 -- stream. Exact requested witnesses are scanned through all bytes and retained
 -- separately, so log truncation alone cannot erase a proved witness.
 runCommand :: ProcessOptions -> Workspace -> Stage -> Command -> IO ProcessReport
-runCommand ProcessOptions {logDirectory, logPrefix, graceBudget, witnesses, environmentRemovals, observer} workspace stage command@Command {executable, arguments, workingDirectory, environment, budget, output = OutputPolicy {limitBytes}} = do
+runCommand options workspace stage command = do
+  inherited <- getEnvironment
+  runCommandWithEnvironment inherited options workspace stage command
+
+-- | Supervise with an already captured inherited environment. Command overrides
+-- and the normal reserved-name filter still apply.
+runCommandWithEnvironment :: [(String, String)] -> ProcessOptions -> Workspace -> Stage -> Command -> IO ProcessReport
+runCommandWithEnvironment inherited ProcessOptions {logDirectory, logPrefix, graceBudget, witnesses, environmentRemovals, observer} workspace stage command@Command {executable, arguments, workingDirectory, environment, budget, output = OutputPolicy {limitBytes}} = do
   started <- getMonotonicTimeNSec
   let failed why = pure (ProcessReport (StageEvidence stage (LaunchFailed why) "" False unknownSelection Nothing 0 []) [] [] [why])
   case validateCommand command of
@@ -103,7 +111,6 @@ runCommand ProcessOptions {logDirectory, logPrefix, graceBudget, witnesses, envi
           target <- either (ioError . userError . show) pure (mkRelativeTarget relative)
           _ <- checkedWorkspacePath workspace target `catch` workspaceLaunchError
           pure ()
-        inherited <- getEnvironment
         let overrides = Map.fromList environment
             effective = Map.toList (overrides `Map.union` foldr Map.delete (Map.fromList inherited) environmentRemovals)
         Dir.createDirectoryIfMissing True logDirectory

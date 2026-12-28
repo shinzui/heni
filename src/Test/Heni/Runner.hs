@@ -29,20 +29,22 @@ import Data.Text (Text)
 import Data.Text qualified as Text
 import Data.Text.Encoding qualified as Text
 import Data.Version (showVersion)
+import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory qualified as Dir
 import System.Environment (getEnvironment)
 import System.FilePath (takeDirectory)
 import System.Info qualified as Platform
 import Test.Heni.Adapter qualified as Adapter
-import Test.Heni.BuildReuse qualified as Build
 import Test.Heni.Case
 import Test.Heni.Command
 import Test.Heni.Crash qualified as Crash
 import Test.Heni.Edit
 import Test.Heni.Expectation
+import Test.Heni.Internal.Baseline (baselineSelection, needsTest)
 import Test.Heni.Internal.Baseline qualified as Baseline
+import Test.Heni.Internal.BuildReuse qualified as Build
 import Test.Heni.Internal.Codec
-import Test.Heni.Internal.Files (digest, withFinalizer)
+import Test.Heni.Internal.Files (Inventory, digest, withFinalizer)
 import Test.Heni.Process
 import Test.Heni.Replay qualified as Replay
 import Test.Heni.Report
@@ -93,6 +95,11 @@ data ReusePolicy = Fresh | ReuseBaselines !Text !(Maybe Text)
   deriving stock (Eq, Show)
 
 data BaselineKey = BaselineKey !Text !Command !(Maybe Command) !(Maybe Text) !Expectation !EvidenceMode ![(String, String)] ![(Text, Resource.ResourceBinding)] !ReusePolicy
+  deriving stock (Eq)
+
+data BuildConfiguration
+  = CustomConfiguration !Command ![(String, String)]
+  | CabalConfiguration !FilePath ![String] !(Map.Map String String) ![(Text, Resource.ResourceBinding)] !(Maybe CaseId)
   deriving stock (Eq)
 
 data BaselineEntry = BaselineEntry !CaseId !(Maybe Text)
@@ -153,6 +160,10 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
   let activeNames = concat [Map.findWithDefault [] cid resourceClaims | cid <- ids]
       activeResources = filter ((`elem` activeNames) . Resource.resourceName) resources
       effectiveWorkers = minimum (workers : [Resource.resourceCapacity p | p <- activeResources, Resource.resourceScope p == Resource.WorkerScope])
+  case buildReuse of
+    Just Build.CabalBuildReuse {} -> forM_ chosen $ \(CaseDefinition {build}, _) ->
+      either (throwIO . ConfigurationFailure) pure (Build.validateCabalCommand (commands Map.! build))
+    _ -> pure ()
   forM_ (Set.toList commandIds) $ \key -> validateExecutable (commands Map.! key) >>= either (throwIO . ConfigurationFailure) pure
   forM_ (concatMap Resource.resourceCommands activeResources) $ \command -> validateExecutable command >>= either (throwIO . ConfigurationFailure) pure
   resultsRef <- newIORef Map.empty
@@ -168,7 +179,8 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
                       [ "workers" .= effectiveWorkers,
                         "requestedWorkers" .= workers,
                         "baselineReuse" .= reusePolicyJSON reusePolicy,
-                        "buildReuseContract" .= fmap (\Build.BuildReuse {contractIdentity} -> contractIdentity) buildReuse,
+                        "buildReuseContract" .= fmap Build.providerIdentity buildReuse,
+                        "buildReuse" .= cabalSettings buildReuse,
                         "resourceDefinitions" .= [object ["name" .= Resource.resourceName p, "scope" .= resourceScopeText (Resource.resourceScope p), "capacity" .= Resource.resourceCapacity p, "commands" .= map redactedCommand (Resource.resourceCommands p)] | p <- resources],
                         "resourceClaims" .= object [Key.fromText (caseIdText cid) .= claims | (cid, claims) <- Map.toAscList resourceClaims]
                       ]
@@ -197,7 +209,7 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
       addCaseDetails caseId key value = atomicModify_ contextRef $ \context -> case context of
         Object metadata -> Object (mapToKeyMap metadata caseId key value)
         _ -> context
-      runOne snapshot leases retainedWorker (definition@CaseDefinition {caseId, build, test, expectation, evidenceMode}, hooks) = do
+      runOne number snapshot leases retainedWorker (definition@CaseDefinition {caseId, build, test, expectation, evidenceMode}, hooks) = do
         baselineRef <- newIORef BaselineUnavailable
         mutationRef <- newIORef Unchanged
         stagesRef <- newIORef []
@@ -206,7 +218,11 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
         producerIdentity <- newIORef Nothing
         environmentRef <- newIORef []
         actualBaselineRef <- newIORef Nothing
-        let currentEvidence stopped = CaseEvidence <$> readIORef baselineRef <*> readIORef mutationRef <*> readIORef stagesRef <*> readIORef errorsRef <*> readIORef cleanupRef <*> pure stopped
+        let cabalWorker = case buildReuse of Just Build.CabalBuildReuse {} -> retainedWorker; _ -> Nothing
+            retire why = do
+              forM_ retainedWorker Build.retireBuildWorker
+              forM_ cabalWorker $ \_ -> addCaseDetails caseId "build-retirement" (String why)
+            currentEvidence stopped = CaseEvidence <$> readIORef baselineRef <*> readIORef mutationRef <*> readIORef stagesRef <*> readIORef errorsRef <*> readIORef cleanupRef <*> pure stopped
             cleanup workspace =
               workspaceCleanup workspace `catch` \(e :: SomeException) -> do
                 modifyIORef' cleanupRef (++ [Text.pack (displayException e)])
@@ -214,7 +230,8 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
             updatePartial = do
               observations <- currentEvidence (Just "case execution is incomplete")
               atomicModify_ resultsRef (Map.insert caseId (classifyCase definition observations))
-            runStage role workspace stage command = do
+            runStage = runStageWith Nothing
+            runStageWith cabalInput role workspace stage command = do
               identity <- readIORef runIdentity
               attempt <-
                 if stage `elem` [Test, Replay] && (evidenceMode == StructuredTestsV1 || isCrash expectation)
@@ -223,9 +240,11 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
               additions <- readIORef environmentRef
               let prefix = Text.unpack (caseIdText caseId <> "-" <> role <> "-" <> stageName stage)
                   wanted = witnessesFor expectation stage
-                  effectiveCommand = withEnvironment (additions ++ maybe [] Adapter.attemptEnvironment attempt) (withSelector definition command)
+                  effectiveCommand = case cabalInput of
+                    Just (inputId, _) -> withEnvironment (("HENI_BUILD_INPUT_ID", Text.unpack inputId) : additions) command
+                    Nothing -> withEnvironment (additions ++ maybe [] Adapter.attemptEnvironment attempt) (withSelector definition command)
                   options = case defaultProcessOptions outputDirectory prefix of
-                    ProcessOptions d p g _ _ observer -> ProcessOptions d p g wanted reservedEnvironment observer
+                    ProcessOptions d p g _ _ observer -> ProcessOptions d p g wanted Build.reservedEnvironment observer
                   record processReport@ProcessReport {evidence, errors, logs, preservedWitnesses} = do
                     normalized <- normalizeAttempt producerIdentity definition attempt evidence
                     enhanced <- if evidenceMode == StructuredTestsV1 then observeStructured hooks normalized else enhance hooks normalized
@@ -247,9 +266,15 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
                       )
                     updatePartial
                     journal "stage"
+                    forM_ cabalWorker $ \_ ->
+                      when (case evidence of StageEvidence {outcome = Exited _} -> not (null (errors ++ invalidEvidence)); _ -> True) $
+                        retire (role <> "-" <> stageName stage <> " did not complete with valid exit evidence")
                     notifyProgress (StageFinished caseId role enhanced)
                     pure (processReport, enhanced)
-              process <- try (runCommand options workspace stage effectiveCommand)
+              let launch = case cabalInput of
+                    Just (_, inheritedBuild) -> runCommandWithEnvironment inheritedBuild
+                    Nothing -> runCommand
+              process <- try (launch options workspace stage effectiveCommand)
               case process of
                 Left ProcessAborted {report, cause} -> record report >> throwIO cause
                 Right report -> record report
@@ -260,29 +285,67 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
           additions <- either (throwIO . ConfigurationFailure) pure (Resource.bindingEnvironment prepared)
           writeIORef environmentRef additions
           addCaseDetails caseId "baseline-resources" (toJSON [resourceBindingJSON name binding | (name, binding) <- prepared])
-          let executeBaseline =
-                withWorkspace snapshot $ \workspace ->
-                  ( do
-                      (buildReport, buildEvidence) <- runStage "baseline" workspace Build (commands Map.! build)
-                      if not (stagePassed buildReport buildEvidence)
-                        then pure False
-                        else case test of
-                          Nothing -> pure True
-                          Just testId | needsTest expectation -> do
-                            (testReport, testEvidence) <- runStage "baseline" workspace Test (commands Map.! testId)
-                            pure (stagePassed testReport testEvidence && baselineSelection definition testEvidence)
-                          _ -> pure True
-                  )
-                    `withFinalizer` cleanup workspace
           inherited <- sort <$> getEnvironment
           let CaseDefinition {selector} = definition
-              baselineKey = BaselineKey (snapshotIdentity snapshot) (commands Map.! build) (if needsTest expectation then (commands Map.!) <$> test else Nothing) selector expectation evidenceMode inherited prepared reusePolicy
-              hooksAllow = case hooks of CaseHooks {customEdits, customEvidence} -> null customEdits && case customEvidence of Nothing -> True; Just _ -> False
+              buildCommand = commands Map.! build
+              baselineKey = BaselineKey (snapshotIdentity snapshot) buildCommand (if needsTest expectation then (commands Map.!) <$> test else Nothing) selector expectation evidenceMode inherited prepared reusePolicy
+              hooksAllow = case hooks of
+                CaseHooks {customEdits, customEvidence, replayBuilder} ->
+                  null customEdits && case (customEvidence, replayBuilder, cabalWorker) of
+                    (Nothing, _, Nothing) -> True
+                    (Nothing, Nothing, _) -> True
+                    _ -> False
               epochsKnown = all (\(_, Resource.ResourceBinding {epoch}) -> epoch /= Nothing) prepared
               adapterKnown = case (evidenceMode, reusePolicy) of (StructuredTestsV1, ReuseBaselines _ (Just _)) -> True; (StructuredTestsV1, _) -> False; _ -> True
-              eligible = reusePolicy /= Fresh && hooksAllow && epochsKnown && adapterKnown
+              stable = hooksAllow && epochsKnown
+              eligible = reusePolicy /= Fresh && stable && adapterKnown
+              unstableReason
+                | not hooksAllow = Just ("custom hooks have no declared identity" :: Text)
+                | not epochsKnown = Just "resource epoch is unknown"
+                | otherwise = Nothing
+              configuration env bindings =
+                let Command {executable, arguments, environment} = withEnvironment additions buildCommand
+                    inheritedBuild = Map.withoutKeys (Map.fromList env) (Set.fromList Build.reservedEnvironment)
+                 in CabalConfiguration executable arguments (Map.fromList environment `Map.union` inheritedBuild) bindings (if stable then Nothing else Just caseId)
+              config = configuration inherited prepared
+              withCabalRole :: Build.BuildWorker BuildConfiguration -> Text -> Inventory -> (Bool -> Workspace -> IO () -> IO a) -> IO a
+              withCabalRole worker role desired action = do
+                ident <- readIORef runIdentity
+                Build.withCabalInputs worker config desired (stable && role == "baseline") ident number $ \inputs@Build.CabalInputs {cabalWorkspace, cabalInputId, cabalSequence, cabalReusedOwner} ->
+                  ( do
+                      addCaseDetails caseId (role <> "-build-reuse") (cabalUseJSON number unstableReason inputs (cabalReusedOwner /= Nothing))
+                      passed <- case cabalReusedOwner of
+                        Just _ -> journal "build-reuse" >> pure True
+                        Nothing -> do
+                          (report@ProcessReport {evidence = raw}, observed) <- runStageWith (Just (cabalInputId, inherited)) role cabalWorkspace Build buildCommand
+                          let passed = stagePassed report observed && stagePassed report raw
+                          unless passed (Build.checkUnsuccessfulCabalBuild worker inputs)
+                          when passed $ do
+                            Build.publishCabalBuild worker inputs (Build.BuildOwner (caseIdText caseId) role cabalSequence)
+                            addCaseDetails caseId (role <> "-build-reuse") (cabalUseJSON number unstableReason inputs True)
+                          pure passed
+                      action passed cabalWorkspace (Build.verifyCabalBuild worker inputs)
+                  )
+                    `withFinalizer` cleanup cabalWorkspace
+              baselineTest passed workspace verify
+                | not passed = pure False
+                | otherwise = case test of
+                    Just testId | needsTest expectation -> do
+                      verify
+                      (testReport, testEvidence) <- runStage "baseline" workspace Test (commands Map.! testId)
+                      pure (stagePassed testReport testEvidence && baselineSelection definition testEvidence)
+                    _ -> pure True
+              executeBaseline = case cabalWorker of
+                Just worker -> withCabalRole worker "baseline" (snapshotFiles snapshot) baselineTest
+                Nothing -> withWorkspace snapshot $ \workspace ->
+                  ( do
+                      (buildReport, buildEvidence) <- runStage "baseline" workspace Build buildCommand
+                      baselineTest (stagePassed buildReport buildEvidence) workspace (pure ())
+                  )
+                    `withFinalizer` cleanup workspace
               compute = do
                 passed <- executeBaseline
+                when (not passed && maybe False (const True) cabalWorker) (retire "baseline build or test failed")
                 writeIORef actualBaselineRef (Just passed)
                 producer <- readIORef producerIdentity
                 let producerAgrees = case (evidenceMode, reusePolicy) of (StructuredTestsV1, ReuseBaselines _ expected) -> expected == producer; _ -> True
@@ -291,55 +354,79 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
           actual <- readIORef actualBaselineRef
           let baselinePassed = case entry of Just _ -> True; Nothing -> actual == Just True
               reason
-                | reusePolicy == Fresh = "fresh reference mode"
-                | not hooksAllow = "custom hooks have no portable baseline identity"
-                | not epochsKnown = "resource epoch is unknown"
+                | reusePolicy == Fresh = "baseline-result sharing disabled"
+                | Just why <- unstableReason = why
                 | not adapterKnown = "structured producer identity is undeclared"
                 | reused = "matching campaign-local baseline contract"
-                | otherwise = "executed fresh baseline; only passing matching producer facts are shareable"
+                | otherwise = "evaluated baseline; only passing matching producer facts are shareable"
           forM_ entry $ \(BaselineEntry _ producer) -> writeIORef producerIdentity producer
           addCaseDetails caseId "baseline-reuse" (object ["reused" .= reused, "ownerCase" .= fmap (\(BaselineEntry owner _) -> caseIdText owner) entry, "reason" .= String reason, "policy" .= reusePolicyJSON reusePolicy, "environmentComparedInMemory" .= True])
           writeIORef baselineRef (if baselinePassed then BaselinePassed else BaselineFailed "unchanged build/test or required selection failed")
           when baselinePassed $ do
-            let withCandidate staged action = case retainedWorker of
-                  Nothing -> action staged Nothing
-                  Just worker -> do
-                    inheritedNow <- sort <$> getEnvironment
-                    Build.withBuildCandidate worker (commands Map.! build, additions ++ inheritedNow) staged (\workspace inputId -> action workspace (Just inputId))
-            applied <- withEditedWorkspace (patchRunner caseId) hooks snapshot definition $ \staged editEvidence ->
-              withCandidate staged $ \workspace inputId ->
-                ( do
-                    candidateBindings <- mapM (\(name, lease) -> (name,) <$> Resource.prepareResource lease) leases
-                    unless (candidateBindings == prepared) (ioError (userError "resource identity/epoch/environment changed between baseline and candidate"))
-                    candidateEnvironment <- either (throwIO . ConfigurationFailure) pure (Resource.bindingEnvironment candidateBindings)
-                    let buildEnvironment = maybe [] (\key -> [("HENI_BUILD_INPUT_ID", Text.unpack key)]) inputId
-                    writeIORef environmentRef (buildEnvironment ++ candidateEnvironment)
-                    addCaseDetails caseId "build-reuse" (object ["enabled" .= (inputId /= Nothing), "inputIdentity" .= inputId, "contract" .= fmap (\Build.BuildReuse {contractIdentity} -> contractIdentity) buildReuse])
-                    addCaseDetails caseId "candidate-resources" (toJSON [resourceBindingJSON name binding | (name, binding) <- candidateBindings])
-                    writeIORef mutationRef (if expectation == Control then Unchanged else Changed)
-                    addCaseDetails caseId "changes" (changesJSON editEvidence)
-                    (buildReport, buildEvidence) <- runStage "candidate" workspace Build (commands Map.! build)
-                    when (case buildEvidence of StageEvidence {outcome = Exited _} -> True; _ -> False) $ forM_ ((,) <$> retainedWorker <*> inputId) (\(worker, key) -> Build.confirmBuild worker key)
-                    when (stagePassed buildReport buildEvidence && needsTest expectation) $ forM_ test $ \testId -> do
-                      (_, testEvidence) <- runStage "candidate" workspace Test (commands Map.! testId)
-                      case (expectation, testEvidence, hooks) of
-                        (NamedTests expected RequireReplay, StageEvidence {outcome = Exited 1, replay = Just token, selection = SelectionEvidence {failedIds}}, CaseHooks {replayBuilder})
-                          | expected == failedIds && validateStageEvidence testEvidence == Right () -> do
-                              built <- maybe (pure (Right (Replay.replayCommand token (commands Map.! testId)))) (\builder -> builder token (commands Map.! testId)) replayBuilder
-                              case built of
-                                Left why -> addCaseDetails caseId "replayRejected" (String why)
-                                Right replayCommand -> do
-                                  _ <- runStage "candidate" workspace Replay replayCommand
-                                  pure ()
-                        _ -> pure ()
-                )
-                  `withFinalizer` cleanup workspace
-            case applied of
-              Left (InvalidEdit why) -> writeIORef mutationRef (EditRejected why)
-              Left (EditInfrastructure why) -> modifyIORef' errorsRef (++ [why])
-              Right () -> pure ()
+            let prepareCandidate envCheck editEvidence = do
+                  candidateBindings <- mapM (\(name, lease) -> (name,) <$> Resource.prepareResource lease) leases
+                  unless (candidateBindings == prepared) (ioError (userError "resource identity/epoch/environment changed between baseline and candidate"))
+                  envCheck candidateBindings
+                  candidateEnvironment <- either (throwIO . ConfigurationFailure) pure (Resource.bindingEnvironment candidateBindings)
+                  writeIORef environmentRef candidateEnvironment
+                  addCaseDetails caseId "candidate-resources" (toJSON [resourceBindingJSON name binding | (name, binding) <- candidateBindings])
+                  writeIORef mutationRef (if expectation == Control then Unchanged else Changed)
+                  addCaseDetails caseId "changes" (changesJSON editEvidence)
+                checkCabalEnvironment bindings = do
+                  current <- getEnvironment
+                  unless (configuration current bindings == config) (ioError (userError "Cabal build environment changed between baseline and candidate"))
+                candidateTest passed workspace verify = when (passed && needsTest expectation) $ forM_ test $ \testId -> do
+                  verify
+                  (_, testEvidence) <- runStage "candidate" workspace Test (commands Map.! testId)
+                  case (expectation, testEvidence, hooks) of
+                    (NamedTests expected RequireReplay, StageEvidence {outcome = Exited 1, replay = Just token, selection = SelectionEvidence {failedIds}}, CaseHooks {replayBuilder})
+                      | expected == failedIds && validateStageEvidence testEvidence == Right () -> do
+                          built <- maybe (pure (Right (Replay.replayCommand token (commands Map.! testId)))) (\builder -> builder token (commands Map.! testId)) replayBuilder
+                          case built of
+                            Left why -> addCaseDetails caseId "replayRejected" (String why)
+                            Right replayCommand -> do
+                              verify
+                              _ <- runStage "candidate" workspace Replay replayCommand
+                              pure ()
+                    _ -> pure ()
+                executeCandidate prepare workspace inputId =
+                  ( do
+                      prepare
+                      forM_ inputId $ \key -> modifyIORef' environmentRef (("HENI_BUILD_INPUT_ID", Text.unpack key) :)
+                      addCaseDetails caseId "build-reuse" (object ["enabled" .= (inputId /= Nothing), "inputIdentity" .= inputId, "contract" .= fmap Build.providerIdentity buildReuse])
+                      (buildReport, buildEvidence) <- runStage "candidate" workspace Build buildCommand
+                      when (case buildEvidence of StageEvidence {outcome = Exited _} -> True; _ -> False) $ forM_ ((,) <$> retainedWorker <*> inputId) (uncurry Build.confirmBuild)
+                      candidateTest (stagePassed buildReport buildEvidence) workspace (pure ())
+                  )
+                    `withFinalizer` cleanup workspace
+                stageEdit :: (Workspace -> EditEvidence -> IO a) -> IO (Either EditError a)
+                stageEdit = withEditedWorkspace (patchRunner caseId) hooks snapshot definition
+                rejected = \case
+                  InvalidEdit why -> writeIORef mutationRef (EditRejected why)
+                  EditInfrastructure why -> modifyIORef' errorsRef (++ [why])
+            case retainedWorker of
+              Nothing -> stageEdit (\staged editEvidence -> executeCandidate (prepareCandidate (const (pure ())) editEvidence) staged Nothing) >>= either rejected pure
+              Just worker -> do
+                started <- getMonotonicTimeNSec
+                applied <- stageEdit (\_ e -> pure e)
+                finished <- getMonotonicTimeNSec
+                addCaseDetails caseId "edit-staging-microseconds" (toJSON ((finished - started) `div` 1000))
+                case applied of
+                  Left problem -> rejected problem
+                  Right editEvidence@(EditEvidence changes) -> do
+                    let applyChange files FileChange {path, after} = maybe (Map.delete path files) (\file -> Map.insert path file files) after
+                        desired = foldl' applyChange (snapshotFiles snapshot) changes
+                    case cabalWorker of
+                      Just _ -> do
+                        prepareCandidate checkCabalEnvironment editEvidence
+                        withCabalRole worker "candidate" desired candidateTest
+                      Nothing -> do
+                        inheritedNow <- sort <$> getEnvironment
+                        Build.withBuildInputs worker (CustomConfiguration buildCommand (additions ++ inheritedNow)) desired $ \workspace inputId -> do
+                          executeCandidate (prepareCandidate (const (pure ())) editEvidence) workspace (Just inputId)
         case attempted of
           Left (e :: SomeException) -> do
+            retire "workspace, receipt, resource or execution failure"
             modifyIORef' cleanupRef (++ finalizationErrors e)
             let original = originalException e
             case fromException original :: Maybe SomeAsyncException of
@@ -353,7 +440,8 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
         let result@CaseResult {verdict} = classifyCase definition observations
         when (verdict == InfrastructureError) $ do
           Baseline.clearBaselineCache baselineCache
-          forM_ retainedWorker Build.retireBuildWorker
+          prior <- readIORef contextRef
+          unless (hasRetirement caseId prior) (retire "invalid case evidence")
         atomicModify_ resultsRef (Map.insert caseId result)
       patchRunner caseId workspace args = do
         -- Patch check/apply share the exact supervisor used by build/test.
@@ -402,7 +490,7 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
             let claims = Map.findWithDefault [] caseId resourceClaims
                 persistent = filter ((`elem` claims) . fst) (campaignLeases ++ workerLeases)
                 localProviders = filter ((`elem` claims) . Resource.resourceName) (scope Resource.CaseScope)
-            attempt <- try (Resource.withResources localProviders (context ("case-" <> caseIdText caseId)) (\leases -> runOne snapshot (persistent ++ leases) retainedWorker item))
+            attempt <- try (Resource.withResources localProviders (context ("case-" <> caseIdText caseId)) (\leases -> runOne number snapshot (persistent ++ leases) retainedWorker item))
             case attempt of
               Right () -> pure ()
               Left (e :: SomeException) -> case fromException (originalException e) :: Maybe SomeAsyncException of
@@ -410,6 +498,9 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
                 Nothing -> do
                   Baseline.clearBaselineCache baselineCache
                   forM_ retainedWorker Build.retireBuildWorker
+                  case buildReuse of
+                    Just Build.CabalBuildReuse {} -> addCaseDetails caseId "build-retirement" (String "case resource acquisition or cleanup failed")
+                    _ -> pure ()
                   prior <- Map.lookup caseId <$> readIORef resultsRef
                   let old = case prior of Just CaseResult {evidence} -> evidence; Nothing -> CaseEvidence BaselineUnavailable Unchanged [] [] [] Nothing
                       CaseEvidence b m stages errors clean stop = old
@@ -440,11 +531,6 @@ runCampaign RunOptions {sourceRoot, outputDirectory, sourcePolicy, selectedCases
 stageName :: Stage -> Text
 stageName s = case enumValue stageTable s of String t -> t; _ -> error "stage table"
 
-needsTest :: Expectation -> Bool
-needsTest BuildRejection {} = False
-needsTest (Diagnostic Build _ _) = False
-needsTest _ = True
-
 witnessesFor :: Expectation -> Stage -> [Text]
 witnessesFor (Diagnostic s _ witness) stage | s == stage = [witness]
 witnessesFor (BuildRejection _ witness) Build = [witness]
@@ -452,12 +538,6 @@ witnessesFor _ _ = []
 
 stagePassed :: ProcessReport -> StageEvidence -> Bool
 stagePassed ProcessReport {errors} evidence@StageEvidence {outcome} = outcome == Exited 0 && null errors && validateStageEvidence evidence == Right ()
-
-baselineSelection :: CaseDefinition -> StageEvidence -> Bool
-baselineSelection CaseDefinition {expectation = NamedTests expected _} StageEvidence {selection = SelectionEvidence {selected, executed, executedIds, failedIds, skippedIds}} =
-  maybe False (> 0) selected && maybe False (> 0) executed && expected `Set.isSubsetOf` executedIds && Set.null failedIds && Set.null (expected `Set.intersection` skippedIds)
-baselineSelection CaseDefinition {evidenceMode = StructuredTestsV1} StageEvidence {selection = SelectionEvidence {selected, executed, failedIds}} = maybe False (> 0) selected && maybe False (> 0) executed && Set.null failedIds
-baselineSelection _ _ = True
 
 enhance :: CaseHooks -> StageEvidence -> IO StageEvidence
 enhance CaseHooks {customEvidence = Nothing} evidence = pure evidence
@@ -471,9 +551,6 @@ enhance CaseHooks {customEvidence = Just hook} evidence@(StageEvidence s o text 
 isCrash :: Expectation -> Bool
 isCrash CrashProbe {} = True
 isCrash _ = False
-
-reservedEnvironment :: [String]
-reservedEnvironment = ["HENI_EVIDENCE_FILE", "HENI_RUN_ID", "HENI_CASE_ID", "HENI_STAGE", "HENI_ROLE", "HENI_ATTEMPT", "HENI_SELECTOR", "HENI_REPLAY_TOKEN", "HENI_REPLAY_GENERATOR", "HENI_BUILD_INPUT_ID"]
 
 withEnvironment :: [(String, String)] -> Command -> Command
 withEnvironment additions (Command exe args sensitive working env budget output) =
@@ -613,3 +690,35 @@ resourceScopeText = \case Resource.CampaignScope -> "campaign"; Resource.WorkerS
 
 resourcePhaseText :: Resource.ResourcePhase -> Text
 resourcePhaseText = \case Resource.AcquireResource -> "acquire"; Resource.ResetResource -> "reset"; Resource.ReleaseResource -> "release"
+
+cabalSettings :: Maybe Build.BuildReuse -> Maybe Value
+cabalSettings (Just (Build.CabalBuildReuse toolchain)) =
+  Just (object ["provider" .= String "cabal", "contract" .= Build.cabalContract, "toolchain" .= toolchain, "trust" .= String "trusted-tool"])
+cabalSettings _ = Nothing
+
+cabalUseJSON :: Int -> Maybe Text -> Build.CabalInputs -> Bool -> Value
+cabalUseJSON worker unstable Build.CabalInputs {cabalInputId, cabalGeneration, cabalSequence, cabalInitialization, cabalReusedOwner, cabalChangedFiles, cabalTimestampWait} success =
+  object
+    [ "worker" .= worker,
+      "generation" .= cabalGeneration,
+      "sequence" .= cabalSequence,
+      "inputIdentity" .= cabalInputId,
+      "mode" .= String (case (cabalReusedOwner, cabalInitialization) of (Just _, _) -> "verified-skip"; (_, Just _) -> "cold"; _ -> "incremental"),
+      "initialization" .= cabalInitialization,
+      "isolationReason" .= unstable,
+      "changedFiles" .= cabalChangedFiles,
+      "timestampWaitMicroseconds" .= cabalTimestampWait,
+      "successful" .= success,
+      "owner" .= fmap ownerJSON cabalReusedOwner
+    ]
+  where
+    ownerJSON Build.BuildOwner {ownerCase, ownerRole, ownerSequence} =
+      object ["case" .= ownerCase, "role" .= ownerRole, "sequence" .= ownerSequence, "worker" .= worker, "generation" .= cabalGeneration, "inputIdentity" .= cabalInputId]
+
+hasRetirement :: CaseId -> Value -> Bool
+hasRetirement cid (Object o) = case KM.lookup "caseDetails" o of
+  Just (Object cases) -> case KM.lookup (Key.fromText (caseIdText cid)) cases of
+    Just (Object details) -> KM.member "build-retirement" details
+    _ -> False
+  _ -> False
+hasRetirement _ _ = False

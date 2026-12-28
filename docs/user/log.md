@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-28
+* Document the Cabal opt-in, trust contract, scheduling, and report provenance in DOC-23 and the API, manifest, scheduling and report references.
+
 ## 2026-10-24
 * **Validation**: DOC-19 through DOC-24 pass strict profile/log validation and local navigation/evidence checks. All eight Haskell code blocks match compiled source excerpts. heni-haskell-guides builds with -Werror and runs all expectations from an extracted core source archive with Git/Nix/Mori/OKF/Python excluded from PATH: real GHC rejection, checked hooks, native signal/probe counterexamples, fresh/retained verdict parity, confirmed content-cache hit, stale-receipt refusal, manifest lowering, typed reporting, and untrustworthy recovery. The documented individual expectations/report commands, moved report reading, missing-artifact refusal, and missing-report refusal also pass. Cabal check reports no warnings.
 * **Guides**: Add DOC-19 through DOC-24 for the complete portable manifest reference via Test.Heni.Manifest, typed controls/compiler rejection, registered WorkspaceOps hooks, native crash probes, verified content-addressed GHC build reuse, and typed result/report consumption. All worked implementations are Haskell. Add the compiled heni-haskell-guides example, wire navigation and capability evidence, and include the example in extracted-archive validation. Installation basics are outside this addition.

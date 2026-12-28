@@ -26,6 +26,11 @@ provenance:
       at: 2026-12-28T05:59:15Z
       mode: "update"
       note: "Ground worker transitions, receipt checks and native cold-build evidence in the runner and a real Cabal experiment."
+    - model: "gpt-6.2-sol"
+      harness: "codex-cli"
+      at: 2026-12-28T06:07:12Z
+      mode: "implement"
+      note: "Implement checked restoration, worker-local Cabal receipts and native campaign verification."
   reviews:
     - model: "gpt-6.3-astra"
       harness: "codex-cli"
@@ -52,8 +57,8 @@ The example will show how to count cold builds, compare each candidate's diagnos
 ## Progress
 
 
-- [ ] Changed-input restoration preserves unchanged files and detects unexpected state, with adversarial filesystem tests passing.
-- [ ] Baselines and candidates share private builds with verified success receipts. Scheduler tests prove that selectors and expectations remain distinct, report owners resolve, and failed workers retire.
+- [x] 2026-12-28 — Checked restoration preserves unchanged files, handles path-type and mode transitions, and rejects unsafe retained inputs. The workspace and scheduler suites passed.
+- [x] 2026-12-28 — Baselines and candidates share private builds with verified receipts. The scheduler and runner suites passed with both providers, including distinct baseline keys, report and journal owner validation, resource and environment changes, and retirement.
 - [ ] The manifest selects the same Cabal provider. Native equal-time edits produce correct results, unsupported commands fail preflight and reports disclose the trust contract.
 - [ ] A real Cabal campaign matches fresh verdicts and diagnostics in both orders, meets the cold-build bound within each stable configuration and accounts for target switches separately. Guides, ADRs and integration checks agree.
 
@@ -74,6 +79,8 @@ OK                   (first run), compiled Subject and Main OK
 
 2026-12-28 — `withEditedWorkspace` in `src/Test/Heni/Edit.hs` catches `WorkspaceError` around the consumer callback as well as edit application. A symlink detected by `checkedPath` while using a retained worker could therefore be reported as an invalid edit. Separate the two failure paths before adding receipt checks.
 
+2026-12-28 — Base-only verification used the host Cabal state directory despite a repository-free configuration. Using disposable Cabal state reduced the setup cost and preserved the native diagnostic parity checks. See [FRIC-7](../friction-log/7-base-only-fixture-builds-used-the-host-cabal-state-directory.md).
+
 ## Decision Log
 
 
@@ -88,6 +95,8 @@ OK                   (first run), compiled Subject and Main OK
 2026-12-28 — Keep one mutable build tree per worker and the current case order. Running all baseline tests up front would change resource lifetimes and when failures are observed. Copying a pristine build tree per case adds large writes and relies on relocatable artifacts. The chosen design can still invoke Cabal twice per case with distinct baseline keys. Measure these invocations separately from cold builds and require evidence of unchanged object reuse.
 
 2026-12-28 — Use one worker state transition for both roles and the real receipt protocol from the first scheduler integration. An inventory describes files on disk even after a compiler rejection. Only a verified success can authorize a test or a skipped build. Keep the custom verifier on its existing path.
+
+2026-12-28 — Keep provider construction in the public modules and the shared transition, timestamp and receipt machinery in internal modules. The report journal includes a dedicated build-reuse event for a verified skip, which preserves the real stage ledger.
 
 ## Outcomes & Retrospective
 

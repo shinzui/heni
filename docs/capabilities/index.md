@@ -19,5 +19,4 @@ okf_version: "0.2"
 - [Required native property reproduction](required-property-replay.md) - Require a separate property replay to reproduce the original token, generator contract, and named failure set.
 - [Scoped resources and bounded parallel cases](resources-and-workers.md) - Schedule private case workspaces under worker and resource capacities with consumer-owned acquire, reset, and release semantics.
 - [Typed Haskell mutation campaigns](typed-campaigns.md) - Construct validated typed campaigns and execute a complete baseline-to-result lifecycle through the core library.
-- [Verified private incremental build reuse](verified-build-reuse.md) - Retain private worker build artifacts only under a Haskell provider that verifies the build observed the exact staged input identity.
-
+- [Verified private incremental build reuse](verified-build-reuse.md) - Retain private worker artifacts with a custom content verifier or the trusted Cabal build contract.

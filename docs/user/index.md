@@ -13,7 +13,7 @@ okf_version: "0.2"
 # Guide
 
 - [Author a precise manifest case](authoring-cases.md) - Define a checked mutation, prove its baseline, and distinguish a caught fault from a false positive.
-- [Implement verified build reuse in Haskell](build-reuse-guide.md) - Connect a content-aware GHC build wrapper to BuildReuse and reject stale observations before running tests.
+- [Reuse private worker builds](build-reuse-guide.md) - Enable incremental Cabal builds or integrate a content-aware Haskell build provider.
 - [Gate CI and retain mutation evidence](ci-guide.md) - Use campaign exit codes as the CI gate and preserve portable reports for diagnosis and recovery.
 - [Attribute a native crash from Haskell](crash-guide.md) - Place a fresh reachability probe and distinguish real signals from missing probes, numeric exits, and timeouts.
 - [Register checked custom edits in Haskell](custom-edit-guide.md) - Implement a trusted WorkspaceOps transformation and register it with its matching CustomEdit key.
@@ -44,4 +44,3 @@ okf_version: "0.2"
 # Tutorial
 
 - [First caught mutation and survivor](quickstart.md) - Run a passing baseline, a caught mutation, and a deliberate survivor.
-

@@ -17,6 +17,7 @@ import System.Posix.Temp (mkdtemp)
 import System.Process qualified as Process
 import System.Timeout (timeout)
 import Test.Heni
+import Test.Heni.BuildReuse qualified as Build
 import Test.Heni.Edit
 import Test.Heni.Workspace
 
@@ -111,6 +112,48 @@ main = withTree $ \source -> do
       Dir.removePathForcibly (workspaceRoot w)
       reset <- try (resetWorkspace snapshot w) :: IO (Either IOException ())
       assert' "reset failure invalidates workspace" (case reset of Left _ -> True; _ -> False)
+    let provider = Build.BuildReuse "workspace-test" [target "dist"] (const (pure ())) (\_ _ -> pure (Right ()))
+    Build.withBuildWorker snapshot provider $ \worker ->
+      withWorkspace snapshot $ \staged -> do
+        let root = workspaceRoot staged
+            use :: (Workspace -> Text.Text -> IO a) -> IO a
+            use = Build.withBuildCandidate worker () staged
+            signature p = do
+              st <- Posix.getFileStatus p
+              pure (Posix.fileID st, Posix.modificationTimeHiRes st)
+        unchanged <- use $ \w _ -> signature (workspaceRoot w </> "untracked.bin")
+        Dir.removeFile (root </> "dirty.txt")
+        Dir.createDirectory (root </> "dirty.txt")
+        BS.writeFile (root </> "dirty.txt/added") "nested"
+        use $ \w _ -> do
+          BS.readFile (workspaceRoot w </> "dirty.txt/added") >>= assert' "file became directory" . (== "nested")
+          signature (workspaceRoot w </> "untracked.bin") >>= assert' "unchanged input kept inode and mtime" . (== unchanged)
+        Dir.removeFile (root </> "dirty.txt/added")
+        Dir.removeDirectory (root </> "dirty.txt")
+        BS.writeFile (root </> "dirty.txt") "anchor\n"
+        restored <- use $ \w _ -> signature (workspaceRoot w </> "dirty.txt")
+        Posix.setFileMode (root </> "dirty.txt") 0o700
+        use $ \w _ -> do
+          let file = workspaceRoot w </> "dirty.txt"
+          signature file >>= assert' "mode-only change kept inode and mtime" . (== restored)
+          permissions <- Dir.getPermissions file
+          assert' "restored executable bit" (Dir.executable permissions)
+        BS.writeFile (root </> "untracked.bin") "different"
+        use $ \w _ -> BS.readFile (workspaceRoot w </> "untracked.bin") >>= assert' "disjoint edit restored" . (== "different")
+        withTree $ \outside -> do
+          let sentinel = outside </> "sentinel"
+          BS.writeFile sentinel "anchor\n"
+          forM_
+            [ (\retained -> Posix.createSymbolicLink outside (retained </> "dist")),
+              (\retained -> Posix.createSymbolicLink sentinel (retained </> "link")),
+              (\retained -> Dir.removeFile (retained </> "dirty.txt") >> Posix.createLink sentinel (retained </> "dirty.txt")),
+              (\retained -> BS.writeFile (retained </> "undeclared") "bad")
+            ]
+            $ \corrupt -> do
+              rejected <- try (use (\w _ -> corrupt (workspaceRoot w))) :: IO (Either SomeException ())
+              assert' "unsafe retained input rejected" (case rejected of Left _ -> True; _ -> False)
+              BS.readFile sentinel >>= assert' "sentinel bytes preserved" . (== "anchor\n")
+              use $ \w _ -> BS.readFile (workspaceRoot w </> "dirty.txt") >>= assert' "retired worker restored cleanly" . (== "anchor\n")
     let patch = "diff --git a/dirty.txt b/dirty.txt\n--- a/dirty.txt\n+++ b/dirty.txt\n@@ -1 +1 @@\n-anchor\n+patched\n"
     available <- Dir.findExecutable "git"
     required <- lookupEnv "HENI_REQUIRE_GIT"

@@ -66,6 +66,14 @@ main = bracket (Dir.getTemporaryDirectory >>= \tmp -> mkdtemp (tmp </> "heni-cli
   assert' "help selection/exit contract" (helpExit == ExitSuccess && "intersection" `isInfixOf` help && "SIGINT 130" `isInfixOf` help)
   (checkExit, checkOutput, _) <- cli ["check", manifestPath, "--json"]
   assert' "check states it did not execute tests" (checkExit == ExitSuccess && case eitherDecodeStrict (Text.encodeUtf8 (Text.pack checkOutput)) :: Either String Value of Right (Object o) -> KM.lookup "testsExecuted" o == Just (Bool False); _ -> False)
+  let invalidBuildReuse = case value of
+        Object o -> Object (KM.insert "execution" (object ["buildReuse" .= object ["provider" .= String "cabal", "toolchain" .= String "test"]]) o)
+        other -> other
+      invalidBuildPath = root </> "invalid-build-reuse.json"
+  LBS.writeFile invalidBuildPath (encode invalidBuildReuse)
+  (invalidBuildCheck, _, _) <- cli ["check", invalidBuildPath, "--json"]
+  (invalidBuildRun, _, _) <- cli ["run", invalidBuildPath, "--output", root </> "invalid-build-output", "--json"]
+  assert' "Cabal build reuse rejects non-Cabal commands in check and run" (invalidBuildCheck == ExitFailure 2 && invalidBuildRun == ExitFailure 2)
   (listExit, listing, _) <- cli ["list", manifestPath, "--json"]
   assert' "list is JSON" (listExit == ExitSuccess && case eitherDecodeStrict (Text.encodeUtf8 (Text.pack listing)) :: Either String Value of Right _ -> True; _ -> False)
   library <- runCampaign ((manifestRunOptions (root </> "library") manifest) {selectedCases = Just (checked (selectDefinitions ["caught"] [] definitions))}) (manifestCampaign manifest)

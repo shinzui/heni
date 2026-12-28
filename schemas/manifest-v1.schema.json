@@ -101,6 +101,31 @@
               "additionalProperties": false
             }
           ]
+        },
+        "buildReuse": {
+          "description": "Opt in to worker-private Cabal incremental artifacts with an explicit toolchain identity.",
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "const": "cabal"
+                },
+                "toolchain": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "required": [
+                "provider",
+                "toolchain"
+              ],
+              "additionalProperties": false
+            }
+          ]
         }
       },
       "additionalProperties": false

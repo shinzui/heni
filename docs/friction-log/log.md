@@ -1,5 +1,11 @@
 # Bundle Update Log
 
+## 2026-12-28
+
+* **Update**: FRIC-7 resolved: Isolate Cabal fixture state and verify that the real diagnostic pair still matches fresh execution in both orders.
+
+* **Addition**: FRIC-7 records detour tooling friction with mori://haskell/cabal/packages/cabal-install: Base-only fixture builds used the host Cabal state directory
+
 ## 2026-10-24
 * **Update**: FRIC-5 accepted: Record the intended canonical GHC owner URI despite pending registry coverage; retain the project-relative tagged source identity.
 * **Update**: FRIC-6 accepted: Verified selective pages with newer released Cabal without patching the compiler or changing exposed modules.

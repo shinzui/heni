@@ -1,5 +1,8 @@
 # Bundle Update Log
 
+## 2026-12-28
+* Update CAP-11 and CAP-12 to document separate baseline and build ownership and the Cabal provider with real Cabal campaign evidence.
+
 ## 2026-10-24
 * **Validation**: Executed the new Haskell adoption examples from an independently extracted core source archive under a restricted tool PATH. The examples confirm compiler-rejection/control separation, registered checked edits, fresh native-signal attribution and rejected counterexamples, actual retained content-cache reuse with fresh parity and stale-receipt refusal, manifest execution, typed report reading and recovery, and artifact-validation refusal. No new provision claims or independent document review are asserted.
 * **Guides**: Attach the six new Haskell reference/guide pages and compiled public-API examples to existing CAP-2, CAP-4, CAP-5, CAP-6, CAP-9, and CAP-12. This adds adoption evidence without claiming new core capabilities or changing availability.

@@ -1,7 +1,7 @@
 ---
 type: Guide
-title: "Implement verified build reuse in Haskell"
-description: "Connect a content-aware GHC build wrapper to BuildReuse and reject stale observations before running tests."
+title: "Reuse private worker builds"
+description: "Enable incremental Cabal builds or integrate a content-aware Haskell build provider."
 docId: DOC-23
 tags: ["haskell", "build-reuse", "content-identity", "ghc"]
 generated:
@@ -11,15 +11,65 @@ sources:
   - resource: examples/haskell-guides/GuideBuild.hs
   - resource: src/Test/Heni/BuildReuse.hs
   - resource: test/scheduler/Main.hs
+  - resource: examples/cabal-reuse/heni.json
+  - resource: scripts/test-cabal-reuse.py
 ---
 
-# Implement verified build reuse in Haskell
+# Reuse private worker builds
 
-`RunOptions.buildReuse` retains private worker artifact directories only when a
-trusted consumer provider can verify what the build observed. It is separate
-from `ReuseBaselines`, which shares passing baseline evidence. Start with fresh
-execution, establish identical outcomes under retention, then verify that stale
-observations fail before tests. No manifest flag can supply this Haskell function.
+## Enable Cabal reuse
+
+Set `execution.buildReuse` in the manifest. Haskell clients can set
+`RunOptions.buildReuse` using `cabalBuildReuse` from
+`Test.Heni.BuildReuse.Cabal`. Both enable the same provider.
+
+```json
+{"execution":{"workers":2,"buildReuse":{"provider":"cabal","toolchain":"my-cabal-ghc-environment-v1"}}}
+```
+
+Use a direct workspace-rooted command such as
+`cabal build exe:check-report --offline -j1`. Use explicit local component
+targets and the default project and build directory. The provider accepts
+`--offline`, positive `-jN` and standard `-O` flags. Include all local inputs
+in the snapshot. The toolchain label identifies the Cabal, GHC, package
+configuration and external inputs you expect to remain stable. Test and replay
+commands must consume the selected build directly. For an executable, locate it
+with `cabal list-bin` and run it without rebuilding or modifying its artifacts.
+
+Heni checks exact source inputs and writes a receipt after a successful build.
+The receipt includes the input identity and a token for that particular
+invocation. Heni verifies it before testing, replaying or using an existing
+pristine build. Incremental artifact correctness relies on Cabal and GHC under
+the declared contract, including the behavior of project hooks, compiler plugins
+and external dependencies.
+
+Each worker keeps one build directory per stable configuration. A baseline can
+test a verified pristine build already in that directory. After a mutation, the
+worker restores pristine inputs and builds incrementally before another baseline
+test. `execution.baselineReuse` separately shares passing baseline results for
+matching selectors, expectations and other test inputs. Omit both settings for
+fresh reference execution.
+
+Run the base-only fixture from the checkout:
+
+```sh
+cabal build heni-cli:exe:heni
+python3 scripts/test-cabal-reuse.py
+```
+
+With cabal-install 3.16.1.0 and GHC 9.12.4, both diagnostic orders produced
+`report OK` at each baseline and the same `report AA` or `report BB` as fresh
+execution. Each serial retained pair used one cold build and three warm
+invocations. The native Haskell suite also verified equal-time edits in both
+orders. The fixture checks the unchanged `Helper.o` inode and modification time,
+including after compiler rejection. The evidence directory contains the reports
+and stage logs.
+
+## Implement a custom Haskell verifier
+
+`RunOptions.buildReuse` also accepts a consumer provider that verifies what a
+custom build observed. Start with fresh execution, establish identical outcomes
+under retention, then verify that stale observations fail before tests.
 
 The runnable [GuideBuild.hs](../../examples/haskell-guides/GuideBuild.hs) implements
 a narrow real GHC build contract for exactly `Subject.hs` and `Checker.hs`, with

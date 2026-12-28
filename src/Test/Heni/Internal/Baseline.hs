@@ -1,9 +1,13 @@
 -- | Campaign-local single-flight baseline sharing. Keys may contain secrets and
 -- are never serialized or hashed for portable reports.
-module Test.Heni.Internal.Baseline (BaselineCache, newBaselineCache, clearBaselineCache, shareBaseline) where
+module Test.Heni.Internal.Baseline (BaselineCache, newBaselineCache, clearBaselineCache, shareBaseline, needsTest, baselineSelection) where
 
 import Control.Concurrent.MVar
 import Control.Exception
+import Data.Set qualified as Set
+import Test.Heni.Case
+import Test.Heni.Command
+import Test.Heni.Expectation
 
 newtype BaselineCache key value = BaselineCache (MVar [(key, MVar (Maybe value))])
 
@@ -32,3 +36,14 @@ shareBaseline (BaselineCache cache) key compute = mask $ \restore -> do
       case cached of
         Just value -> pure (True, Just value)
         Nothing -> (False,) <$> restore compute
+
+needsTest :: Expectation -> Bool
+needsTest BuildRejection {} = False
+needsTest (Diagnostic Build _ _) = False
+needsTest _ = True
+
+baselineSelection :: CaseDefinition -> StageEvidence -> Bool
+baselineSelection CaseDefinition {expectation = NamedTests expected _} StageEvidence {selection = SelectionEvidence {selected, executed, executedIds, failedIds, skippedIds}} =
+  maybe False (> 0) selected && maybe False (> 0) executed && expected `Set.isSubsetOf` executedIds && Set.null failedIds && Set.null (expected `Set.intersection` skippedIds)
+baselineSelection CaseDefinition {evidenceMode = StructuredTestsV1} StageEvidence {selection = SelectionEvidence {selected, executed, failedIds}} = maybe False (> 0) selected && maybe False (> 0) executed && Set.null failedIds
+baselineSelection _ _ = True

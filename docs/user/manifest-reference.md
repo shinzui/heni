@@ -187,18 +187,21 @@ only carries the command-backed provider contract. See [resources](resource-guid
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `workers` | `1` | Integer `1` through `256`. The Haskell caller may explicitly update the lowered `RunOptions.workers`. |
-| `baselineReuse` | Omitted or `null` | Fresh baselines. Otherwise an object with the following fields. |
+| `baselineReuse` | Omitted or `null` | Disable baseline result sharing. Otherwise an object with the following fields. |
 | `baselineReuse.toolchain` | Required when opting in | Non-whitespace compiler/dependency/build contract identity. |
 | `baselineReuse.adapter` | Omitted or `null` | Exact structured producer identity, required for structured-suite sharing. |
+| `buildReuse` | Omitted or `null` | Fresh build workspaces. Otherwise the Cabal provider object below. |
+| `buildReuse.provider` | Required when opting in | The literal `cabal`. |
+| `buildReuse.toolchain` | Required when opting in | Nonblank declared toolchain and external build contract identity. |
 
-Sharing remains campaign-local and compares complete compatible identities.
-Unknown resource epochs and unidentifiable hooks disable it. Retaining build
-artifacts is a separate Haskell-only `RunOptions.buildReuse` provider, described
-in the [verified build reuse guide](build-reuse-guide.md). No manifest field enables
-that provider. After lowering, do not overwrite these execution options by
-accident; update only the named `RunOptions` fields your application owns.
+Baseline result sharing compares complete compatible identities within a campaign.
+Unknown resource epochs and unidentifiable hooks disable it. Cabal builds retain
+worker-private artifacts across baselines and candidates. Use a direct
+workspace-rooted `cabal build` for explicit component targets, using the default
+project and build directory. See the [build reuse guide](build-reuse-guide.md).
 
-Explicit `null` is supported only for nullable fields: `test`, `selector`,
-`adapter`, `workingDirectory`, resource `epoch`, `baselineReuse`, and its `adapter`.
+Explicit `null` is supported for `test`, `selector`, `adapter`,
+`workingDirectory`, resource `epoch`, `baselineReuse` and its `adapter`, and
+`buildReuse`.
 All other optional fields use omission for defaults. Consume the eventual
 `RunResult` through the [Haskell report guide](report-consumption-guide.md).

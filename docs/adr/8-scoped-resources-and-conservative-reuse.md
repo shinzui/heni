@@ -22,14 +22,28 @@ and known resource epochs; disable reuse for unidentified custom hooks. Record
 baseline-owner provenance, never invent a fresh attempt artifact for a reused
 baseline. No cross-run verdict cache is provided.
 
-Incremental builds require an explicit Haskell provider that verifies content-key
-observation before tests. Restore and inventory source independently, keep all
-writable artifacts worker-private, and retire retained state after suspicious
-source, reset, build observation or cleanup. Generic commands cannot prove a
-universal invalidation rule, so no portable incremental-build flag is offered.
-Same-size/coarse-mtime adversarial fixtures and fresh-mode parity are required
-for a provider's claimed compatibility. Timings remain observations, while
-isolation and invocation counts are correctness gates.
+Incremental builds have two explicit contracts. A custom Haskell provider
+verifies its own content-key observation on normal build exits. The named Cabal
+provider is available through Haskell and portable manifests. It checks a
+successful supervised build and exact source identity, then records a receipt
+bound to the worker generation and invocation. Incremental artifact correctness
+relies on Cabal and GHC. Tests, replay and pristine-build skips require the
+matching receipt. Normal candidate rejection can leave warm artifacts but
+cannot authorize tests.
+
+Restore only changed inputs and independently verify inventories. Advance
+affected timestamps at Cabal's comparison precision and fail if the filesystem
+clock cannot advance within the deadline. Keep artifacts worker-private. A
+configuration change or unknown input contract starts a new generation.
+Retire after invalid observations, interrupted commands, failed baselines or
+cleanup failure. Fresh-mode parity and unchanged object continuity establish the
+fixture's compatibility, with timing as a separate observation.
+
+Artifact ownership and baseline-result ownership are separate. A verified skip
+references the actual successful build by worker, generation, input identity,
+role and sequence. A baseline cache hit references the case that evaluated the
+baseline. Publish owner evidence before references so journal recovery can check
+both.
 
 Emit the final case progress event only after case-scoped resources have been
 disposed. Teardown can revise a semantic detection to infrastructure failure;

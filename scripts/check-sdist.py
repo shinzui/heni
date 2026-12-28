@@ -38,7 +38,7 @@ def retain_evidence():
         for path in fresh.glob(pattern):
             shutil.copyfile(path, evidence / path.name)
     campaigns = evidence / "campaigns"
-    retained = list(fresh.glob("heni-migration-*")) + list(fresh.glob("adapter-example-*"))
+    retained = list((fresh / "cabal-reuse/runs").glob("*")) + list(fresh.glob("heni-migration-*")) + list(fresh.glob("adapter-example-*"))
     retained += [fresh / "consumer" / name for name in ["library-results", "cli-caught", "cli-survivor", "cli-wrong"]]
     for directory in retained:
         if directory.is_dir():
@@ -60,7 +60,7 @@ def run(label, argv, cwd, env=None, expected=0):
 
 
 def project(path, packages):
-    versions = {"base": "4.21.2.0", "text": "2.1.4", "containers": "0.7", "bytestring": "0.12.2.0", "directory": "1.3.10.1", "filepath": "1.5.5.0", "unix": "2.8.8.0", "process": "1.6.26.1", "crypton": "2.2.5", "aeson": "2.3.2.0", "stm": "2.5.3.1", "tasty": "1.5.5", "tasty-hunit": "0.10.2", "hspec": "2.11.18", "hspec-core": "2.11.18", "hspec-api": "2.11.18", "QuickCheck": "2.19.0.0"}
+    versions = {"base": "4.21.2.0", "text": "2.1.4", "containers": "0.7", "bytestring": "0.12.2.0", "directory": "1.3.10.1", "filepath": "1.5.5.0", "unix": "2.8.8.0", "process": "1.6.26.1", "crypton": "2.2.5", "aeson": "2.3.2.0", "stm": "2.5.3.1", "time": "1.14", "tasty": "1.5.5", "tasty-hunit": "0.10.2", "hspec": "2.11.18", "hspec-core": "2.11.18", "hspec-api": "2.11.18", "QuickCheck": "2.19.0.0"}
     if args.bounds == "newest":
         versions.update(containers="0.8.1", directory="1.3.11.0", process="1.6.30.0")
     constraints = ", ".join(name + " ==" + version for name, version in versions.items())
@@ -217,6 +217,11 @@ for case, exit_code, verdict in [("caught", 0, "caught"), ("survivor", 1, "survi
     report = json.loads((destination / "report.json").read_text())
     assert report["result"]["cases"][0]["verdict"] == verdict
 run("standalone-config-exit", [binary, "run", "target/heni.json", "--case", "absent"], consumer, minimal, 2)
+cabal_reuse = fresh / "cabal-reuse"
+run("cabal-reuse", ["python3", str(core / "scripts/test-cabal-reuse.py"), "--heni", binary, "--output", str(cabal_reuse)], fresh)
+reuse_reports = sorted((cabal_reuse / "runs").glob("*/report.json"))
+assert reuse_reports
+run("cabal-reuse-schemas", [os.environ.get("HENI_SCHEMA_PYTHON", "python3"), str(core / "scripts/check-schemas.py"), "--corpus", str(cli / "test/corpus"), *map(str, reuse_reports)], fresh, schema_env)
 migration_env = os.environ.copy()
 migration_env["HENI_CLI_EXE"] = binary
 migration_env["HENI_MIGRATION_RESULTS"] = str(fresh / "migration-results.json")

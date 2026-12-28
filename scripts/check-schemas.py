@@ -1,5 +1,6 @@
 """Validate published JSON Schemas and real emitted fixtures (development only)."""
 import argparse
+import copy
 import json
 import sys
 import os
@@ -34,6 +35,7 @@ for path in args.corpus.glob("*.json"):
     assert valid == path.name.startswith("valid-"), path.name
 manifest_validator.validate(json.loads((root / "examples/minimal/heni.json").read_text()))
 manifest_validator.validate(json.loads((root / "examples/standalone/target/heni.json").read_text()))
+manifest_validator.validate(json.loads((root / "examples/cabal-reuse/heni.json").read_text()))
 for path in (root / "examples/adapters").glob("*.json"):
     manifest_validator.validate(json.loads(path.read_text()))
 for path in (root / "examples/migrations").glob("*/heni.json"):
@@ -48,6 +50,12 @@ for argument in args.reports:
     assert not validator.is_valid(invalid), "unknown report version accepted"
     invalid = dict(value, unexpected=True)
     assert not validator.is_valid(invalid), "unknown report field accepted"
+    invalid = copy.deepcopy(value)
+    observations = [details[key] for details in invalid["metadata"]["caseDetails"].values()
+                    for key in ("baseline-build-reuse", "candidate-build-reuse") if key in details]
+    if observations:
+        observations[0]["worker"] = "malformed worker"
+        assert not validator.is_valid(invalid), "malformed Cabal reuse observation accepted"
 print("Manifest corpus, report schema and emitted fixtures passed")
 
 evidence_schema = json.loads((root / "schemas/test-evidence-v1.schema.json").read_text())

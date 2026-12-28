@@ -72,3 +72,16 @@ strong protocol facts remain authoritative even with a custom observer. See
 reuse policies. Construct from `defaultRunOptions` and update named fields; portable
 callers use `manifestRunOptions`. [Scheduling contracts](scheduling.md) explain the
 Haskell-only build observation provider and resource ownership boundaries.
+
+## Build reuse providers
+
+Use `cabalBuildReuse` from `Test.Heni.BuildReuse.Cabal` and set
+`RunOptions.buildReuse` to retain Cabal artifacts across both roles. The existing
+four-argument `BuildReuse` constructor supplies custom preparation and verification
+callbacks for candidate builds. Its verifier still receives normal nonzero exits.
+The public type now includes a Cabal constructor. Consumers with exhaustive
+matches or custom-only record selectors should handle it explicitly. This
+affects source compatibility for those consumers under the package version policy.
+
+The [build reuse guide](build-reuse-guide.md) describes the required project layout,
+toolchain identity and test commands.

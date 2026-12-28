@@ -654,7 +654,25 @@
           "type": "array"
         },
         "caseDetails": {
-          "type": "object"
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "baseline-build-reuse": {
+                "$ref": "#/$defs/cabalBuildObservation"
+              },
+              "candidate-build-reuse": {
+                "$ref": "#/$defs/cabalBuildObservation"
+              },
+              "build-retirement": {
+                "type": "string"
+              },
+              "edit-staging-microseconds": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
         },
         "resources": {
           "type": "array"
@@ -718,7 +736,41 @@
           "minLength": 1
         },
         "execution": {
-          "type": "object"
+          "type": "object",
+          "properties": {
+            "buildReuse": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "const": "cabal"
+                    },
+                    "contract": {
+                      "const": "cabal-incremental/v1"
+                    },
+                    "trust": {
+                      "const": "trusted-tool"
+                    },
+                    "toolchain": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  },
+                  "required": [
+                    "provider",
+                    "contract",
+                    "trust",
+                    "toolchain"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
         }
       },
       "required": [
@@ -730,6 +782,144 @@
         "resources"
       ],
       "additionalProperties": false
+    },
+    "cabalBuildObservation": {
+      "type": "object",
+      "properties": {
+        "worker": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "inputIdentity": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mode": {
+          "enum": [
+            "cold",
+            "incremental",
+            "verified-skip"
+          ]
+        },
+        "initialization": {
+          "enum": [
+            null,
+            "initial",
+            "configuration-changed",
+            "retired"
+          ]
+        },
+        "isolationReason": {
+          "type": [
+            "null",
+            "string"
+          ]
+        },
+        "changedFiles": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timestampWaitMicroseconds": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "successful": {
+          "type": "boolean"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "case": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "role": {
+                  "enum": [
+                    "baseline",
+                    "candidate"
+                  ]
+                },
+                "worker": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "generation": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "sequence": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "inputIdentity": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              },
+              "required": [
+                "case",
+                "role",
+                "worker",
+                "generation",
+                "sequence",
+                "inputIdentity"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": [
+        "worker",
+        "generation",
+        "sequence",
+        "inputIdentity",
+        "mode",
+        "initialization",
+        "isolationReason",
+        "changedFiles",
+        "timestampWaitMicroseconds",
+        "successful",
+        "owner"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "mode": {
+            "const": "verified-skip"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "owner": {
+            "type": "object"
+          },
+          "successful": {
+            "const": true
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "owner": {
+            "type": "null"
+          }
+        }
+      }
     }
   }
 }

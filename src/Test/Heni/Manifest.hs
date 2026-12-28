@@ -26,10 +26,12 @@ import Data.Text (Text)
 import Data.Text qualified as Text
 import System.Directory qualified as Dir
 import System.FilePath (isAbsolute, takeDirectory, (</>))
+import Test.Heni.BuildReuse.Cabal (cabalBuildReuse)
 import Test.Heni.Case
 import Test.Heni.Command
 import Test.Heni.Edit
 import Test.Heni.Expectation
+import Test.Heni.Internal.BuildReuse qualified as Build
 import Test.Heni.Internal.Codec
 import Test.Heni.Internal.Files (withOwnedDirectory)
 import Test.Heni.Process
@@ -40,7 +42,7 @@ import Test.Heni.Workspace
 -- | Source roots are relative to the manifest file until readManifest resolves them.
 data Manifest = Manifest !FilePath !SnapshotPolicy !Campaign !Execution
 
-data Execution = Execution ![Resource.ResourceProvider] !(Map.Map CaseId [Text]) !Int !ReusePolicy
+data Execution = Execution ![Resource.ResourceProvider] !(Map.Map CaseId [Text]) !Int !ReusePolicy !(Maybe Build.BuildReuse)
 
 -- | Declared source root, resolved by readManifest.
 manifestSourceRoot :: Manifest -> FilePath
@@ -56,8 +58,8 @@ manifestCampaign (Manifest _ _ campaign _) = campaign
 
 -- | Lower portable execution/resource options into the shared library runner.
 manifestRunOptions :: FilePath -> Manifest -> RunOptions
-manifestRunOptions output (Manifest root policy _ (Execution providers claims jobs reuse)) =
-  (defaultRunOptions root output) {sourcePolicy = policy, workers = jobs, resources = providers, resourceClaims = claims, reusePolicy = reuse}
+manifestRunOptions output (Manifest root policy _ (Execution providers claims jobs reuse retained)) =
+  (defaultRunOptions root output) {sourcePolicy = policy, workers = jobs, resources = providers, resourceClaims = claims, reusePolicy = reuse, buildReuse = retained}
 
 -- | Explicit portable case representation, shared with report metadata.
 caseDefinitionJSON :: CaseDefinition -> Value
@@ -95,8 +97,9 @@ parseManifest = strictObject "manifest" ["schemaVersion", "sourceRoot", "sourceP
           pure (caseId, names)
       )
       value
-  (jobs, reuse) <- case KM.lookup "execution" o of Nothing -> pure (1, Fresh); Just value -> parseExecution value
-  pure (Manifest root policy campaign (Execution providers (Map.fromList claims) jobs reuse))
+  (jobs, reuse, retained) <- case KM.lookup "execution" o of Nothing -> pure (1, Fresh, Nothing); Just value -> parseExecution value
+  checked (validateManifestBuildReuse campaign retained)
+  pure (Manifest root policy campaign (Execution providers (Map.fromList claims) jobs reuse retained))
 
 parsePolicy :: Value -> Parser SnapshotPolicy
 parsePolicy = strictObject "sourcePolicy" ["includes", "excludes"] $ \o ->
@@ -168,12 +171,14 @@ data Applicability = Applicability {caseId :: !CaseId, applicable :: !Bool, diag
 -- | Check available commands and edits in fresh disposable candidates. Git is
 -- optional unless a selected definition contains a patch, and uses runCommand.
 checkManifest :: Manifest -> IO (Either ConfigError [Applicability])
-checkManifest (Manifest root policy campaign _) =
-  catches
-    (Right <$> action)
-    [ Handler (\(e :: IOException) -> pure (Left (ConfigError "check" (Text.pack (show e))))),
-      Handler (\(e :: WorkspaceError) -> pure (Left (ConfigError "source" (Text.pack (show e)))))
-    ]
+checkManifest (Manifest root policy campaign (Execution _ _ _ _ retained))
+  | Left problem <- validateManifestBuildReuse campaign retained = pure (Left problem)
+  | otherwise =
+      catches
+        (Right <$> action)
+        [ Handler (\(e :: IOException) -> pure (Left (ConfigError "check" (Text.pack (show e))))),
+          Handler (\(e :: WorkspaceError) -> pure (Left (ConfigError "source" (Text.pack (show e)))))
+        ]
   where
     action = do
       availability <- mapM validateExecutable (Map.elems (campaignCommands campaign))
@@ -195,8 +200,8 @@ checkManifest (Manifest root policy campaign _) =
         Exited _ -> pure (Left "Git rejected patch applicability")
         _ -> throwIO (EditInfrastructure (Text.pack (show outcome)))
 
-parseExecution :: Value -> Parser (Int, ReusePolicy)
-parseExecution = strictObject "execution" ["workers", "baselineReuse"] $ \o -> do
+parseExecution :: Value -> Parser (Int, ReusePolicy, Maybe Build.BuildReuse)
+parseExecution = strictObject "execution" ["workers", "baselineReuse", "buildReuse"] $ \o -> do
   jobs <- defaultField o "workers" 1
   unless (jobs > 0 && jobs <= 256) (fail "workers must be between 1 and 256")
   reuse <- case KM.lookup "baselineReuse" o of
@@ -213,7 +218,21 @@ parseExecution = strictObject "execution" ["workers", "baselineReuse"] $ \o -> d
             pure (ReuseBaselines toolchain adapter)
         )
         value
-  pure (jobs, reuse)
+  retained <-
+    o .:? "buildReuse"
+      >>= traverse
+        ( strictObject "buildReuse" ["provider", "toolchain"] $ \r -> do
+            provider <- r .: "provider"
+            unless (provider == ("cabal" :: Text)) (fail "unknown buildReuse provider")
+            r .: "toolchain" >>= checked . cabalBuildReuse
+        )
+  pure (jobs, reuse, retained)
+
+validateManifestBuildReuse :: Campaign -> Maybe Build.BuildReuse -> Either ConfigError ()
+validateManifestBuildReuse campaign (Just Build.CabalBuildReuse {}) =
+  forM_ (campaignCases campaign) $ \CaseDefinition {build} ->
+    Build.validateCabalCommand (campaignCommands campaign Map.! build)
+validateManifestBuildReuse _ _ = Right ()
 
 parseResource :: Map.Map CommandId Command -> Value -> Parser Resource.ResourceProvider
 parseResource commands = strictObject "resource" ["name", "scope", "capacity", "identity", "version", "epoch", "environment", "setup", "reset", "teardown"] $ \o -> do

@@ -56,6 +56,11 @@ errors cannot publish success. This is not persistent cross-run verdict caching.
 Reported fixture timings combine reuse and concurrency and imply no universal
 consumer speedup.
 
+With Cabal artifact reuse enabled, the case that evaluated a baseline may have
+used a prior build in its worker. Reports identify the original baseline
+evaluation and the actual build separately. A different selector or expectation
+still requires its own applicable test.
+
 Builds on [typed campaigns](typed-campaigns.md) (CAP-1).
 Follow the [resource/reuse guide](../user/resource-guide.md) and
 [sharing contract](../user/scheduling.md).

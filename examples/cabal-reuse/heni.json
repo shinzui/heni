@@ -1,0 +1,269 @@
+{
+  "schemaVersion": 1,
+  "sourceRoot": "target",
+  "commands": {
+    "build": {
+      "executable": "cabal",
+      "arguments": [
+        "build",
+        "exe:check-report",
+        "--offline",
+        "-j1"
+      ],
+      "timeoutSeconds": 60
+    },
+    "test": {
+      "executable": "python3",
+      "arguments": [
+        "test.py"
+      ],
+      "timeoutSeconds": 30
+    },
+    "build-alternate": {
+      "executable": "cabal",
+      "arguments": [
+        "build",
+        "exe:check-alternate",
+        "--offline",
+        "-j1"
+      ],
+      "timeoutSeconds": 60
+    },
+    "test-alternate": {
+      "executable": "python3",
+      "arguments": [
+        "test.py",
+        "exe:check-alternate"
+      ],
+      "timeoutSeconds": 30
+    }
+  },
+  "cases": [
+    {
+      "id": "report-a",
+      "description": "Report a",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "\"AA\""
+        }
+      ],
+      "selector": "report",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "report AA",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "report-b",
+      "description": "Report b",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "\"BB\""
+        }
+      ],
+      "selector": "report",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "report BB",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "harmless",
+      "description": "Harmless",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "module Subject",
+          "new": "-- harmless\nmodule Subject"
+        }
+      ],
+      "selector": "detail",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "detail XX",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "broken-semantic",
+      "description": "Broken semantic",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "missingSubject"
+        }
+      ],
+      "selector": "detail",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "detail missingSubject",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "after-broken",
+      "description": "After broken",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "\"AA\""
+        }
+      ],
+      "selector": "detail",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "detail AA",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "expected-rejection",
+      "description": "Expected rejection",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "missingSubject"
+        }
+      ],
+      "selector": "summary",
+      "build": "build",
+      "expect": {
+        "kind": "build-rejection",
+        "exitCode": 1,
+        "outputContains": "missingSubject"
+      }
+    },
+    {
+      "id": "after-rejection",
+      "description": "After rejection",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "\"BB\""
+        }
+      ],
+      "selector": "summary",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "summary BB",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "stale-replacement",
+      "description": "Stale replacement",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"absent\"",
+          "new": "\"AA\""
+        }
+      ],
+      "selector": "summary",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "summary AA",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "after-stale",
+      "description": "After stale",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "src/Subject.hs",
+          "old": "\"OK\"",
+          "new": "\"AA\""
+        }
+      ],
+      "selector": "summary",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "exitCode": 1,
+        "outputContains": "summary AA",
+        "stage": "test"
+      }
+    },
+    {
+      "id": "control",
+      "description": "Control",
+      "edits": [],
+      "selector": "report",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "control"
+      }
+    },
+    {
+      "id": "same-input-baseline",
+      "description": "Same input baseline",
+      "edits": [],
+      "selector": "final",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "control"
+      }
+    },
+    {
+      "id": "shared-control-baseline",
+      "description": "Shared control baseline",
+      "edits": [],
+      "selector": "final",
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "control"
+      }
+    }
+  ],
+  "execution": {
+    "buildReuse": {
+      "provider": "cabal",
+      "toolchain": "cabal-ghc-fixture-v1"
+    }
+  }
+}

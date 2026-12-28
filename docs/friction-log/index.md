@@ -14,4 +14,4 @@ okf_version: "0.2"
 - [Restricted Cabal tool paths need an explicit TLS transport](4-restricted-cabal-tool-paths-need-an-explicit-tls-transport.md) - Cabal transport auto-selection hid the missing curl capability behind failing HTTP mirrors during isolated archive validation.
 - [Haddock instance origins link to hidden module pages](5-haddock-instance-origins-link-to-hidden-module-pages.md) - Haddock generated broken local links for public instances defined in non-exposed modules, requiring selective implementation documentation.
 - [Cabal 3.14 hides requested Haddock definition pages](6-cabal-3-14-hides-requested-haddock-definition-pages.md) - Cabal 3.14.1.1 omitted requested implementation documentation despite --show, blocking the archive link gate until a released newer Cabal was used.
-
+- [Base-only fixture builds used the host Cabal state directory](7-base-only-fixture-builds-used-the-host-cabal-state-directory.md) - Native cold-build verification spent material time using the host Cabal state despite an offline base-only project and a repository-free configuration.

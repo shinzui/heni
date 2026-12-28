@@ -80,11 +80,13 @@ withEditedWorkspace runPatch hooks snapshot definition action =
   catches
     (Right <$> withWorkspace snapshot candidate)
     [ Handler (pure . Left :: EditError -> IO (Either EditError a)),
-      Handler (\e -> pure (Left (InvalidEdit (Text.pack (show (e :: WorkspaceError)))))),
       Handler (\e -> pure (Left (EditInfrastructure (Text.pack (show (e :: IOException))))))
     ]
   where
     candidate workspace = do
+      evidence <- prepare workspace `catch` \(e :: WorkspaceError) -> throwIO (InvalidEdit (Text.pack (show e)))
+      action workspace evidence
+    prepare workspace = do
       let CaseDefinition {edits, expectation} = definition
       forM_ edits (apply workspace)
       actual <- inventory (const False) (workspaceRoot workspace)
@@ -97,7 +99,7 @@ withEditedWorkspace runPatch hooks snapshot definition action =
       when (any (\FileChange {path} -> reserved path) changed) (throwIO (InvalidEdit "edit changed runner-owned metadata"))
       when (expectation /= Control && null changed) (throwIO (InvalidEdit "mutation left all bytes unchanged"))
       when (expectation == Control && not (null changed)) (throwIO (InvalidEdit "control changed source bytes"))
-      action workspace (EditEvidence changed)
+      pure (EditEvidence changed)
     apply workspace edit = do
       let ops@WorkspaceOps {readTarget, writeTarget, createTarget, deleteTarget} = workspaceOperations workspace
       case edit of

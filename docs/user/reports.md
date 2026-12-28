@@ -83,3 +83,19 @@ The JSON Schema describes wire shape. The decoder additionally checks semantic
 relationships, ledger uniqueness and recomputed summary status/score. Schema
 validation is development-only Python tooling; neither the Haskell library nor
 CLI requires Python. CI validates a real emitted fixture against Draft 2020-12.
+
+## Cabal build provenance
+
+`metadata.execution.buildReuse` names the Cabal provider, the
+`cabal-incremental/v1` contract, the declared toolchain and the
+`trusted-tool` trust model. Under `metadata.caseDetails`,
+`baseline-build-reuse` and `candidate-build-reuse` identify the worker,
+generation, build sequence, source digest, and whether an attempt was cold,
+incremental or a verified skip. Initialization and retirement reasons explain
+why a fresh build directory was needed. Reports also record changed-file counts,
+timestamp wait time and per-case edit staging time.
+
+A verified skip names the actual successful stage that supplied the artifacts.
+That stage can be a control's candidate build. A baseline-result hit names the
+case that evaluated the baseline, including its applicable test. The report reader
+and journal recovery check both references. A skip creates no new stage logs.

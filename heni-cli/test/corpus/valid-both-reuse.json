@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "commands": {
+    "build": {
+      "executable": "cabal",
+      "arguments": [
+        "build",
+        "exe:fixture",
+        "-O0",
+        "--offline",
+        "-j1"
+      ]
+    },
+    "test": {
+      "executable": "heni-fixture",
+      "arguments": [
+        "check",
+        "input",
+        "diagnostic"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "caught",
+      "description": "Detect the intended fault",
+      "edits": [
+        {
+          "kind": "replace",
+          "path": "input",
+          "old": "anchor",
+          "new": "mutant"
+        }
+      ],
+      "build": "build",
+      "test": "test",
+      "expect": {
+        "kind": "diagnostic",
+        "stage": "test",
+        "exitCode": 1,
+        "outputContains": "capacity rule violated"
+      }
+    }
+  ],
+  "execution": {
+    "workers": 2,
+    "buildReuse": {
+      "provider": "cabal",
+      "toolchain": "fixture-v1"
+    },
+    "baselineReuse": {
+      "toolchain": "fixture-v1"
+    }
+  }
+}

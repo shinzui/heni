@@ -20,14 +20,17 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Data.Foldable (toList)
+import Data.List (find)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as Text
 import System.Directory qualified as Dir
 import System.FilePath (takeDirectory, (</>))
 import System.IO
-import Test.Heni.Case (mkRelativeTarget, mkSelectedCases)
-import Test.Heni.Command (ProcessOutcome (..))
+import Test.Heni.Case (CaseDefinition (..), mkRelativeTarget, mkSelectedCases)
+import Test.Heni.Command (ProcessOutcome (..), Stage (..))
 import Test.Heni.Expectation (StageEvidence (..))
+import Test.Heni.Internal.Baseline (baselineSelection, needsTest)
 import Test.Heni.Internal.Codec
 import Test.Heni.Internal.Files (WorkspaceError, checkedPath)
 import Test.Heni.Result
@@ -91,25 +94,8 @@ readReport path = handleErrors $ do
 
 validateArtifacts :: FilePath -> StoredReport -> IO ()
 validateArtifacts root StoredReport {metadata, result = RunResult {results}} = do
-  -- Reuse points at the original producer's actual baseline, never a synthetic
-  -- fresh attempt. Secrets used in equality checks deliberately are not stored.
   case metadata of
-    Object o -> case KM.lookup "caseDetails" o of
-      Just (Object cases) -> forM_ (KM.toList cases) $ \(current, details) -> case details of
-        Object fields -> case KM.lookup "baseline-reuse" fields of
-          Just (Object reuse) | KM.lookup "reused" reuse == Just (Bool True) -> do
-            owner <- case KM.lookup "ownerCase" reuse of Just (String name) -> pure (Key.fromText name); _ -> throwIO (ReportError "reused baseline has no owner")
-            unless (owner /= current) (throwIO (ReportError "reused baseline points to itself"))
-            observed <- case KM.lookup owner cases of
-              Just (Object ownerDetails) -> case KM.lookup "baseline-build" ownerDetails of
-                Just (Object observation) -> case KM.lookup "stage" observation of Just stage -> pure stage; _ -> throwIO (ReportError "baseline owner has no build evidence")
-                _ -> throwIO (ReportError "baseline owner has no original baseline")
-              _ -> throwIO (ReportError "unknown baseline owner")
-            StageEvidence {outcome} <- either (throwIO . ReportError . Text.pack) pure (parseEither parseStage observed)
-            unless (outcome == Exited 0) (throwIO (ReportError "reused baseline owner did not build successfully"))
-          _ -> pure ()
-        _ -> pure ()
-      _ -> pure ()
+    Object o | Just (Object cases) <- KM.lookup "caseDetails" o -> validateReuse o cases
     _ -> pure ()
   let caseStages = concat [stages | CaseResult {evidence = CaseEvidence {stages}} <- results]
       metadataStages = case metadata of
@@ -128,6 +114,119 @@ validateArtifacts root StoredReport {metadata, result = RunResult {results}} = d
     path <- checkedPath root target
     exists <- Dir.doesFileExist path
     unless exists (throwIO (ReportError ("missing evidence artifact: " <> Text.pack relative)))
+
+data BuildLineage = BuildLineage !Int !Int !Text
+  deriving stock (Eq, Show)
+
+data BuildObservation = BuildObservation !BuildLineage !Int !Text !(Maybe (Key, Text, BuildLineage, Int)) !Bool
+
+validateReuse :: Object -> Object -> IO ()
+validateReuse metadata cases = do
+  observations <-
+    mapM
+      parseObservation
+      [ ((cid, role), value)
+      | (cid, Object fields) <- KM.toList cases,
+        role <- ["baseline", "candidate"],
+        Just value <- [KM.lookup (Key.fromText (role <> "-build-reuse")) fields]
+      ]
+  let byRole = Map.fromList observations
+      bySequence = Map.fromList [((worker, serial), mode) | (_, BuildObservation (BuildLineage worker _ _) serial mode _ _) <- observations]
+      buildsBySequence = Map.filter (/= "verified-skip") bySequence
+  unless (Map.size bySequence == length observations) (invalid "duplicate worker build sequence")
+  forM_ observations $ \((cid, role), BuildObservation lineage@(BuildLineage worker _ _) serial mode owner success) -> case owner of
+    Nothing -> do
+      unless (mode `elem` ["cold", "incremental"]) (invalid "verified skip has no owner")
+      if success then requireStage cid (role <> "-build") Build >> pure () else pure ()
+    Just (who, builtRole, ownerLineage, ownerSerial) -> do
+      unless
+        ( mode == "verified-skip"
+            && role == "baseline"
+            && success
+            && detailsField cid "baseline-build" == Nothing
+            && ownerLineage == lineage
+            && ownerSerial < serial
+            && (who, builtRole) /= (cid, role)
+        )
+        (invalid "invalid verified skip lineage")
+      case Map.lookup (who, builtRole) byRole of
+        Just (BuildObservation observed actualSerial builtMode Nothing True)
+          | observed == lineage && actualSerial == ownerSerial && builtMode /= "verified-skip" -> do
+              _ <- requireStage who (builtRole <> "-build") Build
+              let latest = Map.lookupLT (worker, serial) buildsBySequence
+              unless (fmap fst latest == Just (worker, ownerSerial)) (invalid "verified build owner was superseded")
+          | otherwise -> invalid "verified build owner does not match the build observation"
+        _ -> invalid "verified skip owner has no successful original build"
+  forM_ (KM.toList cases) $ \(cid, _) -> case detailsField cid "baseline-reuse" of
+    Just (Object reused) | KM.lookup "reused" reused == Just (Bool True) -> do
+      owner <- case KM.lookup "ownerCase" reused of
+        Just (String name) -> pure (Key.fromText name)
+        _ -> invalid "reused baseline has no owner"
+      unless (owner /= cid) (invalid "reused baseline points to itself")
+      case detailsField owner "baseline-reuse" of
+        Just (Object info) | KM.lookup "reused" info == Just (Bool True) -> invalid "reused baseline points to another cached result"
+        _ -> pure ()
+      let ownerBuild = Map.lookup (owner, "baseline") byRole
+      case ownerBuild of
+        Just (BuildObservation _ _ "verified-skip" (Just _) True) -> pure ()
+        Just (BuildObservation _ _ _ Nothing True) -> requireStage owner "baseline-build" Build >> pure ()
+        Just _ -> invalid "baseline owner has no verified successful build"
+        Nothing -> requireLegacyBaseline owner
+      def <- definitionFor owner
+      case (ownerBuild, def) of
+        (Just _, Nothing) -> invalid "Cabal baseline owner has no case definition"
+        _ -> pure ()
+      forM_ def $ \definition@CaseDefinition {expectation, test} ->
+        if needsTest expectation && test /= Nothing
+          then do
+            observed <- requireStage owner "baseline-test" Test
+            unless (baselineSelection definition observed) (invalid "baseline owner failed the required test selection")
+          else pure ()
+    _ -> pure ()
+  where
+    invalid = throwIO . ReportError
+    parseValue parser = either (invalid . Text.pack) pure . parseEither parser
+    detailsField cid field = do
+      Object fields <- KM.lookup cid cases
+      KM.lookup (Key.fromText field) fields
+    requireLegacyBaseline cid = case detailsField cid "baseline-build" of
+      Just (Object observed) | Just value <- KM.lookup "stage" observed -> do
+        StageEvidence {outcome} <- parseValue parseStage value
+        unless (outcome == Exited 0) (invalid "reused baseline owner did not build successfully")
+      _ -> invalid "baseline owner has no original baseline"
+    requireStage cid field expected = case detailsField cid field of
+      Just (Object observation) | Just value <- KM.lookup "stage" observation -> do
+        observed@StageEvidence {stage, outcome} <- parseValue parseStage value
+        unless
+          (stage == expected && outcome == Exited 0 && KM.lookup "errors" observation == Just (toJSON ([] :: [Text])) && validateStageEvidence observed == Right ())
+          (invalid "build or baseline owner stage did not pass")
+        pure observed
+      _ -> invalid "build or baseline owner has no original stage"
+    definitionFor cid = case KM.lookup "definitions" metadata of
+      Just (Array definitions) -> case find hasId (toList definitions) of
+        Just definition -> Just <$> parseValue parseCase definition
+        Nothing -> pure Nothing
+      _ -> pure Nothing
+      where
+        hasId (Object o) = KM.lookup "id" o == Just (String (Key.toText cid))
+        hasId _ = False
+    parseObservation (ref, value) =
+      (ref,)
+        <$> parseValue
+          ( withObject "Cabal build observation" $ \o ->
+              BuildObservation <$> parseLineage o <*> positive o "sequence" <*> o .: "mode" <*> (o .:? "owner" >>= traverse parseOwner) <*> o .: "successful"
+          )
+          value
+    parseOwner = withObject "Cabal build owner" $ \o ->
+      (,,,) <$> (Key.fromText <$> o .: "case") <*> o .: "role" <*> parseLineage o <*> positive o "sequence"
+    parseLineage o = do
+      identity <- o .: "inputIdentity"
+      unless (Text.length identity == 64 && Text.all (`elem` ("0123456789abcdef" :: String)) identity) (fail "invalid Cabal input identity")
+      BuildLineage <$> positive o "worker" <*> positive o "generation" <*> pure identity
+    positive o key = do
+      n <- o .: key
+      unless (n > (0 :: Int)) (fail "invalid Cabal worker, generation or sequence")
+      pure n
 
 -- | Recover the last complete journal snapshot, ignoring only a truncated final
 -- non-newline record. Interior corruption, sequence gaps and changed ledgers
@@ -170,7 +269,7 @@ recoverReport directory = handleErrors $ do
                     sequence <- o .: "sequence"
                     unless (sequence == expected) (fail "journal sequence gap or duplicate")
                     event <- o .: "event"
-                    unless ((event :: Text) `elem` ["selected", "snapshot", "stage", "case", "finalized"]) (fail "unknown journal event")
+                    unless ((event :: Text) `elem` ["selected", "snapshot", "stage", "build-reuse", "resource", "resource-failure", "case", "finalized"]) (fail "unknown journal event")
                     o .: "report" >>= parseReport
                 )
                 value

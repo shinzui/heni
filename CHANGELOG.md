@@ -1,3 +1,10 @@
+# Unreleased
+
+- Opt in to private incremental Cabal builds across baselines and candidates
+  through manifests or `Test.Heni.BuildReuse.Cabal`.
+- `BuildReuse` includes a new constructor. Exhaustive matches on the public
+  type need a Cabal branch under the package version policy.
+
 # 0.1.0.0 — 2026-10-24
 
 ## New Features

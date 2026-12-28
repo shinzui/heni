@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Control.Concurrent (threadDelay)
-import Control.Monad (forever, replicateM_)
+import Control.Monad (forever, replicateM_, unless, when)
 import Data.ByteString qualified as BS
 import Data.List (isInfixOf)
 import System.Directory qualified as Dir
@@ -48,6 +48,28 @@ main = do
       BS.hPut stdout "witness"
       exitWith (ExitFailure 1)
     ["invalid-utf8"] -> BS.hPut stdout (BS.pack [255]) >> exitWith (ExitFailure 1)
+    "build" : target : _ | "exe:" `isInfixOf` target -> do
+      selector <- lookupEnv "HENI_SELECTOR"
+      inputId <- lookupEnv "HENI_BUILD_INPUT_ID"
+      unless (selector == Nothing && maybe False ((== 64) . length) inputId) (error "wrong Cabal build environment")
+      content <- readFile "input"
+      Dir.createDirectoryIfMissing True "dist-newstyle"
+      initialized <- Dir.doesFileExist "dist-newstyle/fixture-object"
+      putStrLn (if initialized then "warm fixture build" else "cold fixture build")
+      unless initialized (writeFile "dist-newstyle/fixture-object" target)
+      when (target == "exe:corrupt") $ do
+        Dir.createDirectoryIfMissing True ".heni-build"
+        writeFile ".heni-build/receipt.json" "{}"
+      when (content == "broken") (putStrLn "intended-build-rejection" >> exitWith (ExitFailure 1))
+      writeFile "dist-newstyle/fixture-value" content
+    ["cabal-fixture-test"] -> do
+      inputId <- lookupEnv "HENI_BUILD_INPUT_ID"
+      unless (inputId == Nothing) (error "build input ID leaked into test")
+      selector <- maybe (error "missing test selector") pure =<< lookupEnv "HENI_SELECTOR"
+      compiled <- readFile "dist-newstyle/fixture-value"
+      putStrLn (selector ++ " " ++ compiled)
+      when (selector == "receipt-poison") (writeFile ".heni-build/receipt.json" "{}")
+      when (compiled /= "anchor" || selector == "baseline-failure") (exitWith (ExitFailure 1))
     ["incremental-build", mode] -> do
       content <- readFile "input"
       key <- maybe "fresh" id <$> lookupEnv "HENI_BUILD_INPUT_ID"
