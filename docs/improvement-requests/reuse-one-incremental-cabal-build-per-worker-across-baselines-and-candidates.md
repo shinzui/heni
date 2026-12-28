@@ -13,6 +13,23 @@ generated:
 requestId: IR-1
 status: proposed
 origin: mori://shinzui/nagare
+timestamp: 2026-12-28T04:56:29Z
+relatedPlans:
+  - mori://shinzui/keiro/plans/346-evaluate-adopting-heni-for-keiro-dsl-mutation-testing
+reviews:
+  - kind: model
+    reviewer: codex
+    reviewed_at: 2026-12-28T04:56:29Z
+    document_timestamp: 2026-12-28T04:56:29Z
+    scope: technical-accuracy
+    outcome: commented
+    provider: openai
+    model: gpt-6.3-astra
+    effort: unspecified
+    context: >-
+      Checked executeBaseline, BaselineKey and withBuildCandidate at d31bf9d.
+      Distinct expectations also separate baseline results. Keiro has measured
+      edit applicability only, so its build savings remain unknown.
 ---
 
 # Improvement Request: Reuse One Incremental Cabal Build per Worker
@@ -50,6 +67,22 @@ times:
    file monitor falls back to hashing and GHC 9.4+ recompiles by source hash, so this should
    not cause a rebuild, but it adds whole-tree I/O per case. Its cost on a large tree is
    unmeasured.
+
+## Another consumer
+
+[Keiro's evaluation](mori://shinzui/keiro/plans/346-evaluate-adopting-heni-for-keiro-dsl-mutation-testing)
+adds a case where selectors alone do not explain the cost. Thirteen edits
+exercise the same behavior report with different expected failures. Heni
+includes the expectation in `BaselineKey`, so even identical commands can
+require separate baseline runs. A fourteenth edit changes the generator and
+uses a different test component.
+
+Measure cold builds per stable build configuration. Test the same command
+with two different expected diagnostics, then reverse the case order.
+Each baseline must see the pristine source and each candidate must produce
+the same diagnostic as a fresh run. Switching build configurations can
+require another cold build. Report that separately from a failure to reuse
+artifacts within one configuration.
 
 ## Requested Change
 
