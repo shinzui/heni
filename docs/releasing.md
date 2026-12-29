@@ -66,6 +66,12 @@ publication in dependency order (core, then CLI/reporters) after candidate revie
 verify normal Hackage installation and rendered docs afterward. Candidate review,
 account authorization, publication and release tags remain explicit handoff items.
 
+After the `v<version>` tag is pushed and the GitHub release is published, record
+the release in Mori with `./scripts/record-release.sh v<version>`. It sends the
+version's root `CHANGELOG.md` section as notes; Mori keeps them permanently, so
+they must hold no secret. If it fails, the release is already out; rerunning it
+is safe. `./scripts/record-release.sh --plan` shows what Mori lacks.
+
 Actual consumer migrations are a separate roadmap in [the migration guide](user/migration-guide.md).
 Each owning project must preserve its fault, witness and live resource/reset
 contract; local representative fixtures do not establish those migrations.
